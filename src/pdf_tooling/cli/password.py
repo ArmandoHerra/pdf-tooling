@@ -144,7 +144,14 @@ def _warn_on_mode(path: Path, slot: str) -> None:
     del slot
 
 
-def _read_file(path_text: str, *, flag: str, slot: str, allow_empty: bool) -> Secret:
+def _read_file(
+    path_text: str,
+    *,
+    flag: str,
+    slot: str,
+    allow_empty: bool,
+    file_notices: set[Path] | None = None,
+) -> Secret:
     path = Path(path_text)
     logger = get_logger("cli.password")
     try:
@@ -152,9 +159,16 @@ def _read_file(path_text: str, *, flag: str, slot: str, allow_empty: bool) -> Se
     except OSError as error:
         # It existed when the plan was built; something changed underneath.
         raise AuthError(f"{flag}: could not read the password file ({error.strerror})") from error
-    _warn_on_mode(path, slot)
-    if b"\n" in raw.rstrip(b"\n"):
-        logger.warning("%s: more than one line; using the first", path)
+    # PDF-173: the notices describe the FILE, not the slot. `key` is a comparison
+    # key only; every message still names `path` as this slot spelled it.
+    key = path.resolve()
+    already_noticed = file_notices is not None and key in file_notices
+    if file_notices is not None:
+        file_notices.add(key)
+    if not already_noticed:
+        _warn_on_mode(path, slot)
+        if b"\n" in raw.rstrip(b"\n"):
+            logger.warning("%s: more than one line; using the first", path)
     value = _first_line(raw)
     if not value and not allow_empty:
         raise UsageError(
@@ -207,6 +221,7 @@ def plan_password(
     prompt: str,
     confirm_prompt: str | None = None,
     allow_empty: bool = True,
+    file_notices: set[Path] | None = None,
 ) -> PasswordSource:
     """Plan one password slot **without reading anything**.
 
@@ -227,6 +242,10 @@ def plan_password(
             exit 2 (`encrypt`'s owner password).
         allow_empty: ``False`` for `encrypt`'s owner slot — an empty owner
             password makes the encryption meaningless, so it is exit 2.
+        file_notices: A per-invocation set shared by every slot of one command. A
+            file's notices (loose mode, more than one line) are printed once per
+            resolved path in it; ``None`` prints them on every read, as before
+            (PDF-173).
 
     Raises:
         UsageError: Exit 2 — the value is neither ``-`` nor a readable file.
@@ -244,6 +263,7 @@ def plan_password(
             flag=flag,
             slot=slot,
             allow_empty=allow_empty,
+            file_notices=file_notices,
         )
 
     for name in env_names:

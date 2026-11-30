@@ -220,6 +220,8 @@ def encrypt_command(
             "(the same path as --user-password-file if you want one password for both)"
         )
 
+    # PDF-173: one set per invocation, so one file in both slots is noticed once.
+    notices: set[Path] = set()
     owner = plan_password(
         slot="owner",
         flag="--owner-password-file",
@@ -228,6 +230,7 @@ def encrypt_command(
         prompt="Owner password: ",
         confirm_prompt="Owner password (again): ",
         allow_empty=False,
+        file_notices=notices,
     )
     # The user slot is OPTIONAL, and the gate below is why it is not just
     # another `plan_password` call. An omitted optional flag with no
@@ -246,11 +249,12 @@ def encrypt_command(
             env_names=(ENV_PASSWORD,),
             prompt="User password: ",
             allow_empty=True,
+            file_notices=notices,
         )
 
     _reject_missing_sources([source])
 
-    if allow is None:
+    def _advise() -> None:
         logger.warning(
             "no permissions granted (deny by default); pass --allow all to grant everything. "
             "Permission bits are advisory: only cooperating readers honour them, and "
@@ -286,6 +290,7 @@ def encrypt_command(
         in_place=config.in_place,
         policy=config.safety,
         pre_refusal=refusal,
+        on_proceed=_advise if allow is None else None,
     )
     emit_result(result, config.output_format)
     raise typer.Exit(result.exit_code)
