@@ -24,17 +24,16 @@ SITE: Final[Path] = REPO_ROOT / "website"
 
 # D1: one string per locale, reused verbatim on every surface.
 TAGLINE_EN: Final[str] = (
-    "Every common PDF chore. One safe CLI. Apache-2.0. MPL-2.0 dependency disclosed."
+    "The common PDF chores. One safe CLI. Apache-2.0. MPL-2.0 dependency disclosed."
 )
 TAGLINE_ES: Final[str] = (
-    "Todas las tareas comunes de PDF. Una sola CLI segura. Apache-2.0. "
-    "Dependencia MPL-2.0 declarada."
+    "Las tareas comunes de PDF. Una sola CLI segura. Apache-2.0. Dependencia MPL-2.0 declarada."
 )
 TITLE_PREFIX: Final[str] = "pdf-tooling: "
 PACKAGE_DESCRIPTION_TAIL: Final[str] = "one safe CLI, Apache-2.0, MPL-2.0 dependency disclosed"
 
 # Re-pin only together with a re-review of the card-text arm.
-OG_CARD_SHA256: Final[str] = "be089c199406d787d2d90b846fcbfcfe4a90214bd96aa420b01f964ac43e2d8f"
+OG_CARD_SHA256: Final[str] = "2bd1829b20144bba0144c42782ef7f68570635d9e7d5a7cbdf5b0817e0f47cc8"
 
 RETIRED: Final[re.Pattern[str]] = re.compile(r"(?i)\b(no|sin)\s+copyleft\b")
 CLAIM: Final[re.Pattern[str]] = re.compile(

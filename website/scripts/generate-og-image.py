@@ -45,7 +45,7 @@ FOOTER = (198, 191, 196)  # surface-300  #c6bfc4
 # The strings the card draws, named so a test can read them without OCR.
 CARD_NAME = "pdf-tooling"
 CARD_TAGLINE_LINES = (
-    "Every common PDF chore. One safe CLI.",
+    "The common PDF chores. One safe CLI.",
     "Apache-2.0. MPL-2.0 dependency disclosed.",
 )
 CARD_FOOTER = "pypdf · pdfium · pikepdf · reportlab — github.com/ArmandoHerra/pdf-tooling"

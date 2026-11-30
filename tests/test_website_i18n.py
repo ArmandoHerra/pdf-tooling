@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import os
 import re
+from html import unescape
 from pathlib import Path
 from typing import Final
 
@@ -432,11 +433,10 @@ def test_the_spanish_page_ships_no_javascript_either() -> None:
 # D1 wording, re-declared here so this module needs no cross-test import. The
 # source-tier definition lives in tests/test_pdf171_site_tagline.py.
 TRUE_TAGLINE_EN: Final[str] = (
-    "Every common PDF chore. One safe CLI. Apache-2.0. MPL-2.0 dependency disclosed."
+    "The common PDF chores. One safe CLI. Apache-2.0. MPL-2.0 dependency disclosed."
 )
 TRUE_TAGLINE_ES: Final[str] = (
-    "Todas las tareas comunes de PDF. Una sola CLI segura. Apache-2.0. "
-    "Dependencia MPL-2.0 declarada."
+    "Las tareas comunes de PDF. Una sola CLI segura. Apache-2.0. Dependencia MPL-2.0 declarada."
 )
 RETIRED_CLAIM: Final[re.Pattern[str]] = re.compile(r"(?i)\b(no|sin)\s+copyleft\b")
 
@@ -471,4 +471,44 @@ def test_every_built_page_states_the_true_licence_line() -> None:
             title = re.search(r"<title>([^<]*)</title>", html)
             if title is None or title.group(1) != "pdf-tooling: " + tagline:
                 problems.append(f"{rel}: <title> is not the locale tagline")
+    assert problems == []
+
+
+# PDF-174 D1/D5 patterns and sentences, re-declared (no cross-test import).
+ATTRIBUTION_RETIRED: Final[re.Pattern[str]] = re.compile(
+    r"(?i)\b(bundles|incluye)\s+libqpdf\s+(under|bajo)\b"
+)
+SCOPE_RETIRED: Final[re.Pattern[str]] = re.compile(
+    r"(?i)\bevery\s+common\s+PDF\s+chore\b|\btodas\s+las\s+tareas\s+comunes\s+de\s+PDF\b"
+)
+NOTICE_SENTENCE_EN: Final[str] = (
+    "pikepdf is licensed under MPL-2.0, which is copyleft file by file. "
+    "The libqpdf library it bundles is Apache-2.0."
+)
+NOTICE_SENTENCE_ES: Final[str] = (
+    "pikepdf tiene licencia MPL-2.0: copyleft a nivel de archivo. "
+    "La biblioteca libqpdf que incluye es Apache-2.0."
+)
+
+
+def test_built_pages_attribute_licences_as_notice_does() -> None:
+    """PDF-174: no built page carries the retired attribution or scope phrase,
+    and each home page states the NOTICE-true sentence exactly once."""
+    _require_dist()
+    sentences = {
+        "index.html": NOTICE_SENTENCE_EN,
+        "es/index.html": NOTICE_SENTENCE_ES,
+    }
+    problems: list[str] = []
+    for rel in ("index.html", "licensing/index.html", "es/index.html", "es/licensing/index.html"):
+        raw = (DIST_ROOT / rel).read_text(encoding="utf-8")
+        if ATTRIBUTION_RETIRED.search(raw):
+            problems.append(f"{rel}: retired attribution present")
+        if SCOPE_RETIRED.search(raw):
+            problems.append(f"{rel}: retired scope phrase present")
+        if rel in sentences:
+            squashed = " ".join(unescape(re.sub(r"<[^>]+>", "", raw)).split())
+            seen = squashed.count(sentences[rel])
+            if seen != 1:
+                problems.append(f"{rel}: the NOTICE sentence occurs {seen} times, not 1")
     assert problems == []
