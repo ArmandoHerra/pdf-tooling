@@ -31,6 +31,14 @@ updates:
       python-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    # typer is held below 0.29 (2026-11-29; the reason is beside the requirement
+    # in pyproject.toml). The ceiling there does not hold on its own: a version
+    # update widens the range to admit the new release, as PR #128 did
+    # (`<0.29` -> `<0.30`). This entry is what keeps typer 0.29 and later out
+    # of the group; remove it in the change that lifts the ceiling.
+    ignore:
+      - dependency-name: "typer"
+        versions: [">=0.29"]
 
   # Workflow actions across every workflow under .github/workflows/, all SHA-pinned. Dependabot
   # updates the 40-hex SHA and its trailing `# vX.Y.Z` comment together, which
