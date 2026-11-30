@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-174] Make the website licence attribution match NOTICE and the tagline match the README — 2026-11-30
+
+- The home page's licence section said "`pikepdf` bundles libqpdf under MPL-2.0" (ES "incluye libqpdf bajo"), which attributes MPL-2.0 to libqpdf. It now says, as `NOTICE` does, that pikepdf is MPL-2.0 and the libqpdf it bundles is Apache-2.0, in EN and ES.
+- The tagline's "Every common PDF chore" (ES "Todas las tareas comunes de PDF") now matches the README's "the common PDF chores": "The common PDF chores." / "Las tareas comunes de PDF." on the hero, `<title>`, link-preview text and the Open Graph card, which was re-rendered from its generator with a re-pinned sha256.
+- Tests tie the attribution to `NOTICE` and the inventory, and a built-page arm fails on the old phrasing.
+
 ## [PDF-170] Make --dry-run predict atomicity degraded on the writing verbs — 2026-10-31
 
 - Through a symlinked or cross-device destination, the `--dry-run` of `compress`, `repair`, `linearize`, `split`, `extract`, `delete`, `rotate`, `reorder`, `encrypt`, `decrypt`, `watermark`, `stamp`, `meta set`, `convert`, `ocr`, `rasterize`, `text` and `tables` now prints the same `warning: atomicity degraded: …` line, and publishes the same `warnings` entry, as the real run (`eacb414790`, `B-541`, operator ruling `OR-87`). `merge`, `create` and `compose` already did and are unchanged.
