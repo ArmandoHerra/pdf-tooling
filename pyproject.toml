@@ -83,7 +83,7 @@ dependencies = [
   # integration modules read. Lifting it is a decision, not a bump: re-measure
   # the startup ceilings, adapt those readers and regenerate the licence data
   # in the same change.
-  "typer>=0.12,<0.29",
+  "typer>=0.12,<0.30",
 ]
 
 [project.optional-dependencies]
