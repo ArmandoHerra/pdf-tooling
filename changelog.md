@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-173] Make encrypt warn once per password file, and only before a write — 2026-11-30
+
+- `encrypt` prints a password file's notices (`readable by group or other`, `more than one line`) once per file, not once per flag: one file passed to both `--user-password-file` and `--owner-password-file`, under any spelling or through a symlink, warns once (`5ed75116f5`, `B-573`). Two different files still warn once each, and every other verb is unchanged.
+- `encrypt`'s `no permissions granted (deny by default); pass --allow all …` advice now prints only on a run that goes on to write, or on a `--dry-run` that plans one. A refused run (exit 5, 1 or 6) no longer prints it, in the real run or the dry run (`78a954c92f`, `B-574`). Where it prints, it is still the first line.
+- Exit codes, envelopes, keys, flags, help text and `schema_version` are unchanged; stdout is byte-unchanged.
+
 ## [PDF-174] Make the website licence attribution match NOTICE and the tagline match the README — 2026-11-30
 
 - The home page's licence section said "`pikepdf` bundles libqpdf under MPL-2.0" (ES "incluye libqpdf bajo"), which attributes MPL-2.0 to libqpdf. It now says, as `NOTICE` does, that pikepdf is MPL-2.0 and the libqpdf it bundles is Apache-2.0, in EN and ES.

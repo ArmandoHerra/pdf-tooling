@@ -74,7 +74,7 @@ stays here.
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -319,6 +319,7 @@ def encrypt_run(
     in_place: bool,
     policy: SafetyPolicy,
     pre_refusal: PdfToolingError | None = None,
+    on_proceed: Callable[[], None] | None = None,
 ) -> OperationResult:
     """Encrypt *source*: AES-256 (R6) by default, RC4-128 (R4) under ``legacy``.
 
@@ -326,6 +327,11 @@ def encrypt_run(
     computed there because the vocabulary and the remedies are that verb's,
     and surfaced here because a refusal a dry run cannot see is the
     preview-lies defect class X-67 exists to end.
+
+    ``on_proceed`` is called exactly once, when every refusal tier has cleared
+    and before anything is read or predicted: the CLI's deny-by-default advice
+    describes an output this run will produce (PDF-173), so a refused run never
+    prints it.
     """
     _validate_sources([source])
     target = _resolve_single_target(source, output=output, in_place=in_place, verb=VERB_ENCRYPT)
@@ -367,6 +373,8 @@ def encrypt_run(
                 would_exit=plan.would_exit,
                 detail=detail,
             )
+        if on_proceed is not None:
+            on_proceed()
         # PDF-170 (OR-87): the row is OK, so the real run reaches its writer.
         predict_degraded_destinations([target], policy=policy, kind="pdf")
         return OperationResult(
@@ -391,6 +399,8 @@ def encrypt_run(
         )
 
     plan.raise_if_refused()
+    if on_proceed is not None:
+        on_proceed()
 
     started = time.monotonic()
     bytes_before = source.stat().st_size
