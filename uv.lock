@@ -1406,7 +1406,7 @@ requires-dist = [
     { name = "pypdfium2", specifier = ">=5.13.0,<6" },
     { name = "pytesseract", specifier = ">=0.3.13,<0.4" },
     { name = "reportlab", specifier = ">=5.0.1,<6" },
-    { name = "typer", specifier = ">=0.12,<1" },
+    { name = "typer", specifier = ">=0.12,<0.29" },
     { name = "weasyprint", marker = "extra == 'all'", specifier = ">=70.0,<71" },
     { name = "weasyprint", marker = "extra == 'html'", specifier = ">=70.0,<71" },
 ]
