@@ -356,7 +356,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 pdfplumber
-0.11.10
+0.11.11
 MIT License
 The MIT License (MIT)
 
@@ -382,7 +382,7 @@ SOFTWARE.
 
 
 pikepdf
-10.18.0
+10.18.2
 MPL-2.0
 Mozilla Public License Version 2.0
 ==================================
@@ -2439,7 +2439,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 
 pypdfium2
-5.15.0
+5.15.2
 BSD-3-Clause, Apache-2.0, dependency licenses
 UNKNOWN
 
