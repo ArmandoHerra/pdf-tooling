@@ -20,6 +20,14 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-178] Close the audit supply-chain follow-ups — 2026-12-01
+
+- The release `build` job now pins its build backend. `UV_BUILD_CONSTRAINT` points at `.github/build-constraints.txt`: `hatchling==1.33.0`, the backend that built the published 1.4.1 and 1.5.0 wheels and the demo image's pin. The job also no longer restores the uv cache (`enable-cache: false`) before building what `publish` uploads.
+- `scripts/assert_artifacts.py` reads the built wheel's `Generator:` back against the pin, so the artifact proves its backend. Other builds print that they are unpinned. `ci.yml`'s own `build` is unchanged on purpose: it keeps testing the newest hatchling.
+- `dependabot.yml` now records, citing GitHub's documentation and the date, that `cooldown` never applies to security updates. Security updates are disabled in this repository's settings, so `vulncheck` stays the advisory gate. No cooldown value changed.
+- `vulncheck` verdict on pypdf 6.21.2: replayed on 2026-12-01 on the `14669ec` lock with pip-audit 2.10.1, it was **red**, with 7 known vulnerabilities in pypdf 6.21.2 (CVE-2026-119203 to CVE-2026-119209). No past CI run could show this, because the advisories were published 40 minutes after the last run on that lock.
+- Closes `B-579` for the build-backend half; its rec #8 ride-along stays open. Closes `B-580` for the cooldown record and the `vulncheck` verdict; enabling security updates stays an operator setting.
+
 ## [PDF-176] Return the typed envelope, not a traceback, on the compress --images and enc_nopages crashes — 2026-12-01
 
 - **`compress --images downsample|recompress`** on a damaged PDF now exits `1` with `could not read PDF: …` instead of a Python traceback. In a batch, the damaged file is recorded as that row's failure and the other files are still compressed. `--dry-run` predicts the same failure: the preview now runs the image pass in memory, so it costs about what the real run's image pass does.
