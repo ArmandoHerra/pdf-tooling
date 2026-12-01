@@ -67,6 +67,7 @@ from pdf_tooling.models import ItemResult, OperationResult
 from pdf_tooling.ops.batch import BatchLedger, preflight_operands
 from pdf_tooling.ops.document_password import (
     NO_PASSWORD,
+    EngineProbe,
     PasswordResolver,
     PasswordSource,
     compress_dry_probe,
@@ -76,6 +77,7 @@ from pdf_tooling.ops.document_password import (
 )
 from pdf_tooling.ops.pagerange import parse
 from pdf_tooling.ports.structure import (
+    CompressOutcome,
     StructuralFacts,
     require_image_pass,
     require_structure,
@@ -237,6 +239,76 @@ def _lossless_failure(before: StructuralFacts, after: StructuralFacts) -> str | 
     return None
 
 
+def _transform(
+    data: bytes,
+    source: Path,
+    *,
+    images: str,
+    image_dpi: float,
+    image_quality: int,
+    pages_spec: str | None,
+    password: Secret | None,
+) -> tuple[CompressOutcome, dict[str, object]]:
+    """The transform both tiers run (PDF-176 D4): the optional image pre-pass
+    (with its page scope), then the pikepdf structural pass.
+
+    The real run calls it with the resolved secret; the dry image probe
+    (:func:`_image_pass_dry_probe`) calls it with ``None`` and discards the
+    result, so a preview and a real run fail on the same bytes with the same
+    error.
+    """
+    detail: dict[str, object] = {}
+    if images != "keep":
+        pages = _select_pages_set(source, pages_spec, password=password)
+        pass_engine = require_image_pass()
+        pass_outcome = pass_engine.downsample_images(
+            data,
+            mode=images,
+            pages=pages,
+            dpi=image_dpi,
+            quality=image_quality,
+            password=password,
+        )
+        data = pass_outcome.output
+        detail["images_transformed"] = pass_outcome.images_transformed
+        detail["images_skipped"] = pass_outcome.images_skipped
+
+    engine = require_structure(capability="object-streams")
+    # The image pass writes its output unencrypted, so the structural pass needs no secret.
+    return engine.compress(data, password=password if images == "keep" else None), detail
+
+
+def _image_pass_dry_probe(
+    *,
+    images: str,
+    image_dpi: float,
+    image_quality: int,
+    pages_spec: str | None,
+) -> EngineProbe:
+    """The dry-run engine probe for ``compress --images downsample|recompress``.
+
+    Same contract as ``compress_dry_probe``: it receives the bytes the seam
+    already read plus the operand path, runs the verb's own transform in memory
+    with **no secret**, discards the output, and signals a predicted failure only
+    by raising the typed error the real run raises. ``predict_password_refusal``
+    never calls it on an encrypted operand with a resolvable password (X-89).
+    """
+
+    def probe(data: bytes, source: Path) -> object:
+        _transform(
+            data,
+            source,
+            images=images,
+            image_dpi=image_dpi,
+            image_quality=image_quality,
+            pages_spec=pages_spec,
+            password=None,
+        )
+        return None
+
+    return probe
+
+
 def _compress_one(
     source: Path,
     *,
@@ -252,20 +324,15 @@ def _compress_one(
     1 gate. Raises before returning on any failure — the caller never opens
     ``AtomicWriter`` for a failed item, so nothing is written (D-12.3)."""
     data = read_source_bytes(source)
-    detail: dict[str, object] = {}
-
-    if images != "keep":
-        pages = _select_pages_set(source, pages_spec, password=password)
-        pass_engine = require_image_pass()
-        pass_outcome = pass_engine.downsample_images(
-            data, mode=images, pages=pages, dpi=image_dpi, quality=image_quality
-        )
-        data = pass_outcome.output
-        detail["images_transformed"] = pass_outcome.images_transformed
-        detail["images_skipped"] = pass_outcome.images_skipped
-
-    engine = require_structure(capability="object-streams")
-    outcome = engine.compress(data, password=password)
+    outcome, detail = _transform(
+        data,
+        source,
+        images=images,
+        image_dpi=image_dpi,
+        image_quality=image_quality,
+        pages_spec=pages_spec,
+        password=password,
+    )
 
     if lossless:
         failure = _lossless_failure(outcome.before, outcome.after)
@@ -344,7 +411,16 @@ def compress_run(
                     verb=VERB_COMPRESS,
                     password=password,
                     probe_document=True,
-                    engine_probe=compress_dry_probe,
+                    engine_probe=(
+                        compress_dry_probe
+                        if images == "keep"
+                        else _image_pass_dry_probe(
+                            images=images,
+                            image_dpi=image_dpi,
+                            image_quality=image_quality,
+                            pages_spec=pages_spec,
+                        )
+                    ),
                 )
                 if refusal is not None:
                     detail = {

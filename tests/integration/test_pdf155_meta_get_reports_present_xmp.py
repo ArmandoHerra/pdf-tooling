@@ -410,7 +410,7 @@ WRITE_SIDE: Final[tuple[str, ...]] = (
     "_encrypt_metadata_is_false",
 )
 WRITE_SIDE_SHA: Final[dict[str, str]] = {
-    "write_metadata": ("009eaf0408aaee2957066b91886755460f2b3bd33de40f6bd636d5413fb9cf69"),
+    "write_metadata": ("a755f7501718a6063a7c7cc7660d06a24f778cda839c95e66c4a8ec7363c0af3"),
     "_rewrite_xmp_packet": ("51274d87a41a2fd0fb15ba6786527227dc588be4a180579f892b9b9e052b2a3d"),
     "_edit_and_verify": ("e72280e73782c3084b80c581af8701ca7f0cf0fe68855d1310a7da17767ebb81"),
     "_xmp_over": ("a6478b87f44279c118ef6dd18f539bfaca370f0d4de2ce4692ef3dd7d4488d88"),

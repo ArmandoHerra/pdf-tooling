@@ -842,6 +842,7 @@ class PypdfStructureAdapter:
         pages: frozenset[int] | None,
         dpi: float,
         quality: int,
+        password: Secret | None = None,
     ) -> ImagePassOutcome:
         """The `"image-pass"` capability (D-12.2) — `compress --images
         downsample|recompress`'s own pre-pass, over `page.images[i].replace(...)`.
@@ -861,19 +862,55 @@ class PypdfStructureAdapter:
         """
         from PIL import Image
         from pypdf import PdfReader, PdfWriter
+        from pypdf.errors import PdfReadError
 
-        reader = PdfReader(io.BytesIO(data))
-        writer = PdfWriter()
-        writer.append(reader)
+        # PDF-176: the engine's own read errors end in the typed envelope, not a
+        # raw traceback. `AuthError` from the unlock is ours and propagates
+        # untouched. Only READS are belted (construction, unlock, append, the
+        # page-tree walk); Pillow re-encode errors inside `replace` stay
+        # unbelted -- `_should_skip_image` gates them and hiding one hides a bug.
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            if reader.is_encrypted:
+                try:
+                    unlocked = bool(reader.decrypt(""))
+                except Exception as error:
+                    get_logger("adapters.pypdf").debug("decrypt('') raised %s", error)
+                    unlocked = False
+                if not unlocked:
+                    _unlock_with_password(
+                        reader,
+                        password=password,
+                        path=None,
+                        message_no_password=(
+                            f"a password is required to compress this document; {PASSWORD_HINT}"
+                        ),
+                        message_wrong_password=(
+                            f"the supplied password did not unlock this document; {PASSWORD_HINT}"
+                        ),
+                    )
+            writer = PdfWriter()
+            writer.append(reader)
+            page_list = list(writer.pages)
+        except PdfReadError as error:
+            raise FailureError(f"could not read PDF: {error}") from error
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            raise FailureError(f"could not read PDF: {error}") from error
 
         transformed = 0
         skipped = 0
-        for page_number, page in enumerate(writer.pages, start=1):
+        for page_number, page in enumerate(page_list, start=1):
             if pages is not None and page_number not in pages:
                 continue
-            page_width_in = float(page.mediabox.width) / 72.0
+            try:
+                page_width_in = float(page.mediabox.width) / 72.0
+                page_images = list(page.images)
+            except PdfReadError as error:
+                raise FailureError(f"could not read PDF: {error}") from error
+            except (KeyError, TypeError, ValueError, OSError) as error:
+                raise FailureError(f"could not read PDF: {error}") from error
             threshold_px = dpi * page_width_in
-            for image_file in list(page.images):
+            for image_file in page_images:
                 if _should_skip_image(image_file):
                     skipped += 1
                     continue
@@ -1027,7 +1064,7 @@ class PypdfStructureAdapter:
         # no copy-then-compare step that could miss one.
         try:
             writer = PdfWriter(clone_from=reader)
-        except PdfReadError as error:
+        except (PdfReadError, KeyError) as error:
             raise FailureError(f"could not read PDF: {error}") from error
 
         # PDF-107: presence is read from the SOURCE's catalogue without parsing it.
@@ -1275,6 +1312,17 @@ class PypdfOpenDocument:
             except AuthError as unlock_error:
                 handle.close()
                 raise unlock_error from error
+            # PDF-176: the unlock succeeded, but the page tree behind it was
+            # never read on this branch, so a damaged one surfaced later, raw,
+            # in `page_count`. Force the first read here, inside a guard, so the
+            # one seam serves every `open_document` consumer.
+            try:
+                len(reader.pages)
+            except (PdfReadError, KeyError, TypeError, ValueError, OSError) as tree_error:
+                handle.close()
+                raise FailureError(
+                    f"could not read PDF: {tree_error}", path=str(self._path)
+                ) from tree_error
         except PdfReadError as error:
             handle.close()
             raise FailureError(f"could not read PDF: {error}", path=str(self._path)) from error

@@ -854,11 +854,19 @@ class ImagePassEngine(Protocol):
         pages: frozenset[int] | None,
         dpi: float,
         quality: int,
+        password: Secret | None = None,
     ) -> ImagePassOutcome:
         """Transform in-scope images per D-12.2's `downsample`/`recompress`
         rules. ``pages`` is ``None`` for "every page"; a set otherwise
         (`PLAN.md` §4.3 set semantics). Never raises for a skip -- skipped
-        images are counted in the outcome, not refused."""
+        images are counted in the outcome, not refused.
+
+        PDF-176: an encrypted input is unlocked with ``password`` (the empty
+        password first), as every other pypdf read does. Two typed raises, and
+        no engine exception escapes the read: a document the engine cannot read
+        raises :class:`~pdf_tooling.errors.FailureError` (exit 1, ``could not
+        read PDF: ...``); a missing or wrong password raises
+        :class:`~pdf_tooling.errors.AuthError` (exit 6)."""
         ...
 
 
