@@ -222,20 +222,41 @@ def test_the_parallelism_lever_is_declared_in_the_shared_option_layer() -> None:
     )
 
 
+#: PDF-172: the one Makefile line allowed to set parallelism (the serial tier's `-n 0`).
+SANCTIONED_SERIAL_LINE: Final[str] = "SERIAL_TIER_ARGS := -m serial_timing -n 0"
+
+
+def parallelism_offenders(text: str) -> list[tuple[int, str]]:
+    """Every parallelism setting in *text* except ONE copy of the sanctioned serial line."""
+    offenders: list[tuple[int, str]] = []
+    admitted = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not PARALLELISM_SETTING.search(line):
+            continue
+        if line.strip() == SANCTIONED_SERIAL_LINE and not admitted:
+            admitted = True
+            continue
+        offenders.append((number, line.strip()))
+    return offenders
+
+
 @pytest.mark.parametrize("path", [MAKEFILE, CI_WORKFLOW], ids=lambda p: p.name)
 def test_no_second_source_of_parallelism_exists(path: Path) -> None:
     """AC6. A per-site convention cannot be asserted single-source; a config key
     can, and this is the assertion that makes the placement decision real rather
-    than a preference stated in a comment."""
-    offenders = [
-        (number, line.strip())
-        for number, line in enumerate(path.read_text().splitlines(), start=1)
-        if PARALLELISM_SETTING.search(line)
-    ]
+    than a preference stated in a comment. PDF-172 sanctions exactly one line."""
+    text = path.read_text()
+    offenders = parallelism_offenders(text)
     assert offenders == [], (
         f"{path.name} sets pytest parallelism at {offenders}. It belongs in exactly one "
         "place, [tool.pytest.ini_options] addopts -- a second site is a silent local/CI "
         "divergence the moment the two disagree."
+    )
+    sanctioned = [line for line in text.splitlines() if line.strip() == SANCTIONED_SERIAL_LINE]
+    expected = 1 if path == MAKEFILE else 0
+    assert len(sanctioned) == expected, (
+        f"{path.name} carries the sanctioned serial line {len(sanctioned)} time(s), "
+        f"expected {expected}"
     )
 
 
@@ -245,8 +266,8 @@ def test_a_planted_second_source_reddens_the_single_source_check(tmp_path: Path)
     scratch = tmp_path / "Makefile"
     original = MAKEFILE.read_text()
     planted = original.replace(
-        "test: ## Run the test suite\n\t$(UV_RUN) pytest $(PYTEST_ARGS)",
-        "test: ## Run the test suite\n\t$(UV_RUN) pytest -n 1 $(PYTEST_ARGS)",
+        "rc=0; $(UV_RUN) pytest $(PYTEST_ARGS) || rc=$$?;",
+        "rc=0; $(UV_RUN) pytest -n 1 $(PYTEST_ARGS) || rc=$$?;",
         1,
     )
     assert planted != original, "the plant did not apply -- the anchor moved"
@@ -259,6 +280,42 @@ def test_a_planted_second_source_reddens_the_single_source_check(tmp_path: Path)
     ]
     assert offenders, "the single-source check did not notice a planted `-n 1`"
     assert any("pytest" in line for _, line in offenders)
+
+
+def _plant_serial_tier(original: str, label: str) -> str:
+    if label == "n0-on-the-test-step":
+        old = "rc=0; $(UV_RUN) pytest $(PYTEST_ARGS) || rc=$$?;"
+        return original.replace(
+            old, old.replace("pytest $(PYTEST_ARGS)", "pytest -n 0 $(PYTEST_ARGS)"), 1
+        )
+    if label == "sanctioned-line-rewritten-to-n2":
+        return original.replace(
+            SANCTIONED_SERIAL_LINE, "SERIAL_TIER_ARGS := -m serial_timing -n 2", 1
+        )
+    return original.replace(
+        SANCTIONED_SERIAL_LINE, f"{SANCTIONED_SERIAL_LINE}\n{SANCTIONED_SERIAL_LINE}", 1
+    )
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["n0-on-the-test-step", "sanctioned-line-rewritten-to-n2", "sanctioned-line-duplicated"],
+)
+def test_pdf172_only_the_serial_tier_line_may_set_parallelism(tmp_path: Path, label: str) -> None:
+    """PDF-172 D2: the guard admits exactly one sanctioned line, once, verbatim."""
+    original = MAKEFILE.read_text()
+    assert parallelism_offenders(original) == []
+    planted = _plant_serial_tier(original, label)
+    assert planted != original, "the plant did not apply -- the anchor moved"
+    scratch = tmp_path / "Makefile"
+    scratch.write_text(planted)
+    text = scratch.read_text()
+    offenders = parallelism_offenders(text)
+    copies = [line for line in text.splitlines() if line.strip() == SANCTIONED_SERIAL_LINE]
+    assert offenders, f"{label}: the guard did not notice the planted parallelism"
+    assert any("-n " in line for _, line in offenders)
+    if label == "sanctioned-line-duplicated":
+        assert len(copies) == 2
 
 
 def test_the_shell_string_test_is_not_mistaken_for_a_worker_count() -> None:

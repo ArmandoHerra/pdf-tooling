@@ -43,7 +43,7 @@ import textwrap
 import time
 import warnings
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, NoReturn
 
 import pytest
 
@@ -56,11 +56,12 @@ SRC: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "pdf_tooling"
 
 #: D3's wall budget: dev host, solo, L0 (X-1154). Measured 135 s on 3.14.
 _WALL_BUDGET_S: Final[float] = 240.0
-#: D3's bound on GitHub Actions, where the node runs co-tenant in an xdist worker
-#: of the full suite (X-1154): ceil10(1.25 x 462.6), the largest CI wall_s of
-#: run 40474932446 (7 legs, 245.0-462.6 s), capped at _CHILD_TIMEOUT_S - 20 so
-#: this assertion, not the subprocess timeout, names a breach. Re-derive from a
-#: fresh census only; never widen it to make a leg green.
+#: D3's bound on GitHub Actions, derived (X-1154) when the node ran co-tenant in
+#: an xdist worker of the full suite: ceil10(1.25 x 462.6), the largest CI wall_s
+#: of run 40474932446 (7 legs, 245.0-462.6 s), capped at _CHILD_TIMEOUT_S - 20 so
+#: this assertion, not the subprocess timeout, names a breach. Since PDF-172 the
+#: node runs alone in the serial timing tier; the figure is not re-derived here.
+#: Re-derive from a fresh census only; never widen it to make a leg green.
 _CI_WALL_BUDGET_S: Final[float] = 580.0
 _ON_GITHUB_ACTIONS: Final[bool] = os.environ.get("GITHUB_ACTIONS") == "true"
 _CHILD_TIMEOUT_S: Final[int] = 600
@@ -539,7 +540,8 @@ def _check_wall_budget(wall_s: float, on_ci: bool) -> None:
     )
 
 
-def _run_sweep(tmp_path: Path) -> dict[str, Any]:
+def _run_sweep(tmp_path: Path) -> dict[str, Any] | None:
+    """The child's summary, or ``None`` when it hit the hang guard (PDF-172 D3)."""
     script = tmp_path / "sweep_child.py"
     script.write_text(_SWEEP_PROGRAM)
     work = tmp_path / "trials"
@@ -548,14 +550,17 @@ def _run_sweep(tmp_path: Path) -> dict[str, Any]:
     # makes the cold and the warm reference trials differ, and measures nothing the
     # sweep is about. `coverage`'s subprocess patch is keyed by these variables.
     env = {key: value for key, value in os.environ.items() if not key.startswith("COVERAGE")}
-    done = subprocess.run(
-        [sys.executable, "-I", str(script), str(work)],
-        capture_output=True,
-        text=True,
-        timeout=_CHILD_TIMEOUT_S,
-        check=False,
-        env=env,
-    )
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", str(script), str(work)],
+            capture_output=True,
+            text=True,
+            timeout=_CHILD_TIMEOUT_S,
+            check=False,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     lines = [line for line in done.stdout.splitlines() if line.startswith("{")]
     assert done.returncode == 0 and lines, (
         f"the sweep child failed (exit {done.returncode}): {done.stderr[-2000:]!r}"
@@ -752,6 +757,30 @@ def _judge_sweep(
         ) from exc
 
 
+def _judge_timeout(*, on_ci: bool, start: _HostReading, end: _HostReading) -> NoReturn:
+    """The sweep child hit the hang guard: apply the PDF-164 verdict, never TimeoutExpired."""
+    guard = _CHILD_TIMEOUT_S
+    if on_ci:
+        raise AssertionError(
+            f"the sweep child did not finish within the {guard} s hang guard, over the "
+            f"{_CI_WALL_BUDGET_S} s CI budget; correctness was not observed "
+            "(report it; never stride, sample or rerun)"
+        )
+    reason = _solo_verdict(start, end, wall_s=float(guard), budget_s=_WALL_BUDGET_S)
+    if reason is not None:
+        pytest.skip(
+            reason + f" The sweep child hit the {guard} s hang guard, so correctness was "
+            "not observed on this run."
+        )
+    raise AssertionError(
+        f"the sweep child did not finish within the {guard} s hang guard, over the "
+        f"{_WALL_BUDGET_S} s dev-host solo budget; correctness was not observed "
+        "(report it; never stride, sample or rerun) "
+        f"[solo host: loadavg(1m) {start.loadavg_1m:.2f} -> {end.loadavg_1m:.2f} "
+        f"on {start.cpu_count} cpus]"
+    )
+
+
 def _show_host(label: str, reading: _HostReading) -> str:
     return (
         f"{label}: loadavg(1m) {reading.loadavg_1m:.2f} on {reading.cpu_count} cpus, "
@@ -760,12 +789,16 @@ def _show_host(label: str, reading: _HostReading) -> str:
     )
 
 
+@pytest.mark.serial_timing
 def test_one_async_unwind_at_any_eval_breaker_site_leaves_no_temp_and_is_never_lost(
     tmp_path: Path,
 ) -> None:
     start = _read_host()
     summary = _run_sweep(tmp_path)
     end = _read_host()
+    if summary is None:
+        print(f"PDF-164 host readings: {_show_host('start', start)} | {_show_host('end', end)}")
+        _judge_timeout(on_ci=_ON_GITHUB_ACTIONS, start=start, end=end)
     # Recorded on every drive, red or green: AC1-AC3's base and after.
     shown = {key: value for key, value in summary.items() if key != "offenders"}
     print(f"PDF-146 sweep summary: {json.dumps(shown, sort_keys=True)}")
@@ -1134,3 +1167,70 @@ def test_pdf164_ci_bound_ignores_the_solo_verdict() -> None:
     assert _WALL_BUDGET_S == 240.0
     assert _CI_WALL_BUDGET_S == 580.0
     assert _CHILD_TIMEOUT_S == 600
+
+
+# --------------------------------------------------------------------------- #
+# PDF-172: the serial timing tier and the timeout ordering (eb3ac371b3).
+# --------------------------------------------------------------------------- #
+
+_NODE_NAME: Final[str] = (
+    "test_one_async_unwind_at_any_eval_breaker_site_leaves_no_temp_and_is_never_lost"
+)
+
+
+def test_pdf172_the_sweep_node_is_a_serial_tier_member() -> None:
+    from serial_tier import SERIAL_TIER
+
+    node = globals()[_NODE_NAME]
+    marks = [mark.name for mark in getattr(node, "pytestmark", [])]
+    assert "serial_timing" in marks, f"{_NODE_NAME} carries marks {marks}"
+    assert f"tests/integration/{Path(__file__).name}::{_NODE_NAME}" in SERIAL_TIER
+
+
+def test_pdf172_run_sweep_returns_none_on_the_hang_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _hang(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="x", timeout=600)
+
+    monkeypatch.setattr(subprocess, "run", _hang)
+    assert _run_sweep(tmp_path) is None
+
+
+def _timed_out(**kwargs: Any) -> None:
+    """``_judge_timeout`` for arms that expect an AssertionError, never a skip."""
+    try:
+        _judge_timeout(**kwargs)
+    except pytest.skip.Exception as skipped:
+        raise AssertionError(
+            f"the timeout judge skipped where it must not: {skipped.msg}"
+        ) from None
+
+
+def test_pdf172_a_timed_out_sweep_on_a_shared_host_refuses() -> None:
+    start, end = _SHARED
+    with pytest.raises(pytest.skip.Exception) as info:
+        _judge_timeout(on_ci=False, start=start, end=end)
+    assert info.value.msg.startswith("parallel session: ")
+    assert "600.0 s over the 240.0 s dev-host solo budget" in info.value.msg
+    assert "hang guard, so correctness was not observed" in info.value.msg
+
+
+def test_pdf172_a_timed_out_sweep_on_a_solo_host_reds_on_the_budget() -> None:
+    start, end = _DEV_SOLO
+    with pytest.raises(AssertionError, match=r"over the 240\.0 s dev-host solo budget") as info:
+        _timed_out(on_ci=False, start=start, end=end)
+    assert re.search(r"solo host: loadavg\(1m\)", str(info.value))
+
+
+def test_pdf172_a_timed_out_sweep_on_ci_reds_and_never_consults_the_verdict() -> None:
+    start, end = _SHARED
+    with pytest.raises(AssertionError, match=r"580\.0 s CI budget"):
+        _timed_out(on_ci=True, start=start, end=end)
+
+
+def test_pdf172_the_timeout_refusal_lands_in_the_parallel_session_skip_class() -> None:
+    start, end = _SHARED
+    with pytest.raises(pytest.skip.Exception) as info:
+        _judge_timeout(on_ci=False, start=start, end=end)
+    assert _skip_class_of(info.value.msg) == "parallel-session", info.value.msg

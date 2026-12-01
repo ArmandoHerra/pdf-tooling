@@ -59,8 +59,17 @@ run: ## Run the CLI: make run ARGS="version -o json"
 doctor: ## Report which engines resolved (exits 0; `pdftooling doctor --strict` exits 3 if any is missing)
 	uv run pdftooling doctor
 
+# PDF-172: the serial timing tier. Its members are deselected from the parallel
+# pass above and run here alone, with no sibling worker. Contract and members:
+# tests/serial_tier.py. This is the one sanctioned -n site (tests/test_gate_budget.py).
+SERIAL_TIER_ARGS := -m serial_timing -n 0
+SERIAL_PYTEST_ARGS = $(filter-out --junitxml=% --junit-xml=%,$(PYTEST_ARGS)) \
+  $(patsubst --junitxml=%.xml,--junitxml=%.serial.xml,$(filter --junitxml=%.xml,$(PYTEST_ARGS))) \
+  $(patsubst --junit-xml=%.xml,--junit-xml=%.serial.xml,$(filter --junit-xml=%.xml,$(PYTEST_ARGS)))
+
 test: ## Run the test suite
-	$(UV_RUN) pytest $(PYTEST_ARGS)
+	@if [ -n "$(filter --junitxml --junit-xml,$(PYTEST_ARGS))" ]; then echo "make test: spell it --junitxml=PATH.xml; the serial timing step writes PATH.serial.xml beside it (PDF-172)" >&2; exit 2; fi
+	rc=0; $(UV_RUN) pytest $(PYTEST_ARGS) || rc=$$?; $(UV_RUN) pytest $(SERIAL_PYTEST_ARGS) $(SERIAL_TIER_ARGS) || rc=$$?; exit $$rc
 
 test-e2e: ## Run only the subprocess-level CLI tests
 	uv run pytest -m e2e
@@ -82,6 +91,7 @@ cover: ## Run the suite under coverage against the project's floor
 	# `ci` depends on `cover`, so it inherits this guard through that
 	# dependency -- guarding `ci` too would self-deadlock `make ci` against
 	# its own prerequisite.
+	@if [ -n "$(filter --junitxml --junit-xml,$(PYTEST_ARGS))" ]; then echo "make cover: spell it --junitxml=PATH.xml; the serial timing step writes PATH.serial.xml beside it (PDF-172)" >&2; exit 2; fi
 	@lock="$(CURDIR)/.make-cover.lock"; \
 	if ! mkdir "$$lock" 2>/dev/null; then \
 	  holder="$$(cat "$$lock/pid" 2>/dev/null)"; \
@@ -103,8 +113,11 @@ cover: ## Run the suite under coverage against the project's floor
 	fi; \
 	echo "$$$$" > "$$lock/pid"; \
 	trap 'rm -rf "$$lock"' EXIT INT TERM; \
+	rc=0; \
 	COVERAGE_FILE=$(CURDIR)/.coverage \
-	  $(UV_RUN) pytest --cov=pdf_tooling --cov-report=term-missing --cov-fail-under=85 $(PYTEST_ARGS)
+	  $(UV_RUN) pytest --cov=pdf_tooling --cov-report=term-missing --cov-fail-under=85 $(PYTEST_ARGS) || rc=$$?; \
+	$(UV_RUN) pytest $(SERIAL_PYTEST_ARGS) $(SERIAL_TIER_ARGS) || rc=$$?; \
+	exit $$rc
 
 fmt: ## Format the tree
 	uv run ruff format .

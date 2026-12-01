@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-172] Judge the PDF-146 solo budget alone in a serial timing tier — 2026-11-30
+
+- **Tests and build only; no product change.** A new serial timing tier (`serial_timing` marker, registry and contract in `tests/serial_tier.py`): `make test` and `make cover` run the `-n auto` pass, then the tier's members alone with `-n 0`, so a wall-clock budget is never judged under this suite's own workers. The PDF-146 async-unwind sweep is its first member (`B-571`, `d318e1838d`). Its 240 s and 580 s budgets are unchanged.
+- When the sweep child hits its 600 s hang guard, the test now applies the shared-host refusal instead of failing on `TimeoutExpired`; on a solo host or CI it still reds (`eb3ac371b3`).
+- A direct `pytest` run under the default `-n auto` leaves the tier's members out; run `make test`, `make cover`, or `pytest -n 0`.
+
 ## [PDF-173] Make encrypt warn once per password file, and only before a write — 2026-11-30
 
 - `encrypt` prints a password file's notices (`readable by group or other`, `more than one line`) once per file, not once per flag: one file passed to both `--user-password-file` and `--owner-password-file`, under any spelling or through a symlink, warns once (`5ed75116f5`, `B-573`). Two different files still warn once each, and every other verb is unchanged.
