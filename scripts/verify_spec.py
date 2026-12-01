@@ -60,6 +60,7 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from acceptance._model import ACAudit, RedKind  # noqa: E402
+from serial_tier import SERIAL_TIER  # noqa: E402
 
 PLUGIN: Final[str] = "_verify_outcomes"
 OUTCOME_ENV: Final[str] = "PDF_VERIFY_OUTCOMES_FILE"
@@ -281,8 +282,20 @@ def run_pytest(node_ids: Sequence[str]) -> tuple[int, dict[str, str], str]:
         env["PYTHONPATH"] = os.pathsep.join(
             [str(SCRIPTS_DIR), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])]
         )
+        # A serial-tier member is never judged beside sibling xdist workers (PDF-175 D5).
+        serial = ["-n", "0"] if set(node_ids) & SERIAL_TIER.keys() else []
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-p", PLUGIN, "-p", "no:cacheprovider", *node_ids],
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-p",
+                PLUGIN,
+                "-p",
+                "no:cacheprovider",
+                *serial,
+                *node_ids,
+            ],
             cwd=REPO_ROOT,
             env=env,
             capture_output=True,

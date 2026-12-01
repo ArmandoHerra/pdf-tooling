@@ -442,6 +442,28 @@ def test_ac8_the_temp_dir_is_removed_on_every_path(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_pdf175_run_pytest_runs_serially_when_a_serial_tier_member_is_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands: list[list[str]] = []
+
+    def capture(cmd: list[str], **kwargs: typing.Any) -> subprocess.CompletedProcess[str]:
+        commands.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(vs.subprocess, "run", capture)
+    census_arm = "tests/test_engine_gating_census.py::test_the_census_costs_under_one_second_of_cpu"
+
+    vs.run_pytest(["tests/t.py::t"])
+    vs.run_pytest(["tests/t.py::t", census_arm])
+
+    plain, serial = commands
+    assert "-n" not in plain
+    assert "-n" in serial
+    assert serial[serial.index("-n") + 1] == "0"
+    assert census_arm in serial
+
+
 # --------------------------------------------------------------------------- #
 # AC9 -- the cohort token rule (D4)
 # --------------------------------------------------------------------------- #

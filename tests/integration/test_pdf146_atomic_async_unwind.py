@@ -43,9 +43,25 @@ import textwrap
 import time
 import warnings
 from pathlib import Path
-from typing import Any, Final, NamedTuple, NoReturn
+from typing import Any, Final, NoReturn
 
 import pytest
+
+from host_probe import (
+    HostReading as _HostReading,
+)
+from host_probe import (
+    is_pytest_argv as _is_pytest_argv,
+)
+from host_probe import (
+    parse_ps as _parse_ps,
+)
+from host_probe import (
+    process_table as _process_table,
+)
+from host_probe import (
+    read_host as _host_probe_read_host,
+)
 
 pytestmark = pytest.mark.skipif(
     sys.platform.startswith("win"),
@@ -579,110 +595,12 @@ def _run_sweep(tmp_path: Path) -> dict[str, Any] | None:
 # in every reason and never gates (a load of 126 gave 163.9 s, green).
 # --------------------------------------------------------------------------- #
 
-_PYTEST_NAMES: Final[frozenset[str]] = frozenset({"pytest", "py.test"})
-_ARGV_CHARS: Final[int] = 80
 _PID_CAP: Final[int] = 5
 
 
-class _HostReading(NamedTuple):
-    loadavg_1m: float
-    cpu_count: int
-    own: tuple[int, ...]
-    foreign: tuple[tuple[int, str], ...]
-    error: str | None
-
-
-def _is_pytest_argv(argv: list[str]) -> bool:
-    for index, token in enumerate(argv):
-        if os.path.basename(token) in _PYTEST_NAMES:
-            return True
-        if token == "-m" and argv[index + 1 : index + 2] == ["pytest"]:
-            return True
-    return False
-
-
-def _parse_ps(listing: str) -> dict[int, tuple[int, list[str]]]:
-    table: dict[int, tuple[int, list[str]]] = {}
-    for line in listing.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) < 2:
-            continue
-        try:
-            pid, ppid = int(parts[0]), int(parts[1])
-        except ValueError:
-            continue
-        table[pid] = (ppid, parts[2].split() if len(parts) == 3 else [])
-    return table
-
-
-def _process_table() -> dict[int, tuple[int, list[str]]]:
-    """``{pid: (ppid, argv)}``: from ``/proc`` where it exists, else from ``ps``."""
-    if not os.path.exists("/proc/self/stat"):
-        done = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,args="],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        return _parse_ps(done.stdout)
-    table: dict[int, tuple[int, list[str]]] = {}
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        try:
-            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as handle:
-                stat = handle.read()
-            with open(f"/proc/{name}/cmdline", "rb") as handle:
-                raw = handle.read()
-            ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue  # vanished or unreadable between listdir and open
-        argv = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
-        table[int(name)] = (ppid, argv)
-    return table
-
-
 def _read_host() -> _HostReading:
-    """Mark every pytest process on the host as this session's own or foreign.
-
-    Own: every ancestor of this process, and every descendant of the session root
-    (the TOPMOST pytest-matching process among this process and its ancestors; an
-    xdist worker carries no pytest token but descends from its controller).
-    Foreign: every other pytest-matching process. Never raises.
-    """
-    cpus = os.cpu_count() or 1
-    try:
-        load = os.getloadavg()[0]
-        table = _process_table()
-        me = os.getpid()
-        chain: list[int] = []
-        cursor = me
-        while cursor > 0 and cursor not in chain and cursor in table:
-            chain.append(cursor)
-            cursor = table[cursor][0]
-        matching = {pid for pid, (_ppid, argv) in table.items() if _is_pytest_argv(argv)}
-        tops = [pid for pid in chain if pid in matching]
-        root = tops[-1] if tops else me
-        children: dict[int, list[int]] = {}
-        for pid, (ppid, _argv) in table.items():
-            children.setdefault(ppid, []).append(pid)
-        own = set(chain) | {me}
-        walked: set[int] = set()
-        pending = [root]
-        while pending:
-            pid = pending.pop()
-            if pid in walked:
-                continue
-            walked.add(pid)
-            own.add(pid)
-            pending.extend(children.get(pid, ()))
-        foreign = tuple(
-            sorted((pid, " ".join(table[pid][1])[:_ARGV_CHARS]) for pid in matching - own)
-        )
-        return _HostReading(load, cpus, tuple(sorted(own)), foreign, None)
-    except Exception as exc:  # the probe never fails a test by itself
-        return _HostReading(0.0, cpus, (), (), f"{type(exc).__name__}: {exc}")
+    """Call-time wrapper: the monkeypatched ``_process_table`` global is what it reads."""
+    return _host_probe_read_host(_process_table)
 
 
 def _solo_verdict(

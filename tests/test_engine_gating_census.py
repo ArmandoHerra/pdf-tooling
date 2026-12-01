@@ -89,7 +89,10 @@ from typing import Final, NamedTuple
 
 import pytest
 
+import host_probe
 import registry
+import serial_tier
+from host_probe import HostReading
 from registry import engine_blind_verbs
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
@@ -838,6 +841,11 @@ def census(request: pytest.FixtureRequest) -> Census:
 #:   the parse is cached, the `_dotted_to_path` filesystem probes and the
 #:   `_reaches_any` walk are not, and they are about 0.1 s here.
 
+#: PDF-175 E2/E3 (2026-11-19, 8-cpu i5-8350U, never quiet, load 22-45 with 23-52
+#:   foreign pytest): the arm ALONE (-n 0) under a foreign suite still reddened 10 of
+#:   10, minima 1.10-1.47 s; in the suite's own `-n auto` pass 1.63-1.71 s (ledger
+#:   `6c5bbd77a5`, quiet host, no foreign load). Memo revert (RED below), -n 0, x3:
+#:   7.213 / 7.230 / 7.208 s. So the arm is a `serial_timing` member (PDF-175).
 #: PDF-82 AC13's own figure, unchanged: "under one second".
 CENSUS_CPU_BUDGET_SECONDS: Final[float] = 1.0
 
@@ -845,6 +853,49 @@ CENSUS_CPU_BUDGET_SECONDS: Final[float] = 1.0
 _CPU_ARM_MAX_REPS: Final[int] = 3
 
 
+def _judge_cpu(
+    reps: Sequence[float],
+    misses: int,
+    *,
+    on_ci: bool,
+    start: HostReading,
+    end: HostReading,
+) -> None:
+    """Judge the cold derivation's CPU reps (PDF-175 D3); budget first, host last.
+
+    A pass never consults the host. Over budget on CI it reds without consulting
+    the host. Over budget elsewhere it reds on a solo host and skips with a
+    `parallel session:` reason when a foreign pytest shared the host.
+    """
+    if min(reps) < CENSUS_CPU_BUDGET_SECONDS:
+        return
+    message = (
+        f"the cold engine-blind derivation cost {', '.join(f'{r:.3f}' for r in reps)} s "
+        f"of CPU over {len(reps)} cold rep(s) (minimum {min(reps):.3f} s) against a budget "
+        f"of {CENSUS_CPU_BUDGET_SECONDS:.1f} s (PDF-82 AC13); parse-memo misses in the "
+        f"last cold rep: {misses}; loadavg {os.getloadavg()}"
+    )
+    if on_ci:
+        raise AssertionError(message)
+    errors = [reading.error for reading in (start, end) if reading.error is not None]
+    pids = sorted({pid for reading in (start, end) for pid, _argv in reading.foreign})
+    if not errors and not pids:
+        raise AssertionError(
+            message + f" [solo host: loadavg(1m) {start.loadavg_1m:.2f} -> "
+            f"{end.loadavg_1m:.2f} on {start.cpu_count} cpus]"
+        )
+    shown = ", ".join(str(pid) for pid in pids[:5]) or "none"
+    lead = f"host probe failed ({errors[0]}); " if errors else ""
+    pytest.skip(
+        f"parallel session: {lead}{len(pids)} foreign pytest process(es) shared this host "
+        f"during the cold census derivation (pids {shown}); loadavg(1m) "
+        f"{start.loadavg_1m:.2f} -> {end.loadavg_1m:.2f} on {start.cpu_count} cpus; "
+        f"minimum {min(reps):.3f} s of CPU over the {CENSUS_CPU_BUDGET_SECONDS:.1f} s solo "
+        f"budget is not judged on a shared host (B-575, X-1287). Re-run solo to judge it."
+    )
+
+
+@pytest.mark.serial_timing
 def test_the_census_costs_under_one_second_of_cpu() -> None:
     """PDF-82 AC13: the cold engine-blind derivation costs < 1 s of CPU.
 
@@ -855,19 +906,25 @@ def test_the_census_costs_under_one_second_of_cpu() -> None:
     The per-collected-item reduction in `build_census` scales with suite size and
     is RECORDED in the measurement block above, not asserted here.
 
-    HOW IT IS MEASURED: the minimum of up to `_CPU_ARM_MAX_REPS` cold reps, each
-    preceded by `clear_parse_memo()` (the memo is the only per-call cache the
-    derivation has, so every rep pays exactly what rep 1 pays), stopping at the
-    first rep under budget. Contention only ever ADDS CPU seconds (shared caches,
-    SMT siblings, frequency), so the minimum is the least-contaminated estimate of
-    the intrinsic cost: the `timeit` convention, not a retry. CPU time and not
-    wall, so a wall-clock absolute (the `B-214` / `B-305` trap) is not the gate.
-    The deterministic primary gate is the parse-count arm below.
+    HOW IT IS MEASURED: (a) the minimum of up to `_CPU_ARM_MAX_REPS` cold reps,
+    each preceded by `clear_parse_memo()` (the memo is the only per-call cache the
+    derivation has), stopping at the first rep under budget. That removes
+    TRANSIENT contention only. (b) SUSTAINED contention (busy SMT siblings, shared
+    caches, frequency) inflates EVERY rep, so the minimum is not contention-proof:
+    ledger `6c5bbd77a5` read 1.63-1.71 s in the suite's own `-n auto` pass, and
+    1.10-1.47 s alone under a foreign suite (PDF-175 E2). (c) So the arm is a
+    `serial_timing` member (PDF-172 / PDF-175), judged with no sibling worker of
+    this session. (d) On a dev host that another pytest session shares, an
+    over-budget reading is refused with a `parallel session:` skip; CI and a solo
+    host red; a pass never consults the host. CPU time and not wall, so a
+    wall-clock absolute (the `B-214` / `B-305` trap) is not the gate. The
+    deterministic primary gate is the parse-count arm below.
 
     RED: revert `registry`'s per-path memo (`if key in _PARSE_MEMO:` ->
     `if False and key in _PARSE_MEMO:`) -> every rep is ~1.4 s -> red naming every
     rep. (A `time.sleep` plant cannot red this, and should not: sleeping is not cost.)
     """
+    start = host_probe.read_host()
     reps: list[float] = []
     misses = 0
     for _ in range(_CPU_ARM_MAX_REPS):
@@ -878,12 +935,76 @@ def test_the_census_costs_under_one_second_of_cpu() -> None:
         misses = registry.uncached_parse_count()
         if reps[-1] < CENSUS_CPU_BUDGET_SECONDS:
             break
-    assert min(reps) < CENSUS_CPU_BUDGET_SECONDS, (
-        f"the cold engine-blind derivation cost {', '.join(f'{r:.3f}' for r in reps)} s "
-        f"of CPU over {len(reps)} cold rep(s) (minimum {min(reps):.3f} s) against a budget "
-        f"of {CENSUS_CPU_BUDGET_SECONDS:.1f} s (PDF-82 AC13); parse-memo misses in the "
-        f"last cold rep: {misses}; loadavg {os.getloadavg()}"
+    end = host_probe.read_host()
+    _judge_cpu(reps, misses, on_ci=os.environ.get("GITHUB_ACTIONS") == "true", start=start, end=end)
+
+
+_CPU_ARM_ID: Final[str] = (
+    "tests/test_engine_gating_census.py::test_the_census_costs_under_one_second_of_cpu"
+)
+
+
+def _reading(*, foreign: tuple[int, ...] = (), error: str | None = None) -> HostReading:
+    return HostReading(2.0, 32, (1,), tuple((pid, "pytest") for pid in foreign), error)
+
+
+def _judged_cpu(reps: Sequence[float], *, on_ci: bool, foreign: tuple[int, ...] = ()) -> None:
+    """`_judge_cpu` for arms that expect a return or an AssertionError: a skip is a red."""
+    reading = _reading(foreign=foreign)
+    try:
+        _judge_cpu(reps, 137, on_ci=on_ci, start=reading, end=reading)
+    except pytest.skip.Exception as skipped:
+        raise AssertionError(f"the judge skipped where it must not: {skipped.msg}") from None
+
+
+def test_pdf175_the_cpu_arm_is_a_serial_tier_member() -> None:
+    marked = getattr(test_the_census_costs_under_one_second_of_cpu, "pytestmark", [])
+    assert [mark.name for mark in marked] == ["serial_timing"]
+    assert _CPU_ARM_ID in serial_tier.SERIAL_TIER
+
+
+def test_pdf175_an_under_budget_reading_passes_on_any_host() -> None:
+    _judged_cpu((0.9,), on_ci=False, foreign=(4242,))
+    _judged_cpu((0.9,), on_ci=True, foreign=(4242,))
+    broken = _reading(error="OSError: probe")
+    _judge_cpu((0.9,), 137, on_ci=False, start=broken, end=broken)
+
+
+def test_pdf175_an_over_budget_reading_on_a_shared_host_refuses() -> None:
+    reading = _reading(foreign=(4242,))
+    with pytest.raises(pytest.skip.Exception) as info:
+        _judge_cpu((1.4, 1.5, 1.45), 137, on_ci=False, start=reading, end=reading)
+    reason = info.value.msg or ""
+    assert reason.startswith("parallel session: ")
+    assert "4242" in reason
+    assert "1.400 s of CPU over the 1.0 s solo budget" in reason
+
+
+def test_pdf175_an_over_budget_reading_on_a_solo_host_reds() -> None:
+    with pytest.raises(AssertionError, match=r"against a budget of 1\.0 s \(PDF-82 AC13\)") as info:
+        _judged_cpu((1.4, 1.5, 1.45), on_ci=False)
+    assert "solo host: loadavg(1m) 2.00 -> 2.00 on 32 cpus" in str(info.value)
+
+
+def test_pdf175_an_over_budget_reading_on_ci_reds_and_never_consults_the_host() -> None:
+    with pytest.raises(AssertionError, match=r"against a budget of 1\.0 s \(PDF-82 AC13\)") as info:
+        _judged_cpu((1.4, 1.5, 1.45), on_ci=True, foreign=(4242,))
+    assert "solo host" not in str(info.value)
+
+
+def test_pdf175_the_refusal_lands_in_the_parallel_session_skip_class() -> None:
+    reading = _reading(foreign=(4242,))
+    with pytest.raises(pytest.skip.Exception) as info:
+        _judge_cpu((1.4,), 137, on_ci=False, start=reading, end=reading)
+    spec = importlib.util.spec_from_file_location(
+        "assert_skips_pdf175", registry.REPO_ROOT / "scripts" / "assert_skips.py"
     )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    reason = info.value.msg or ""
+    first = next((str(n) for n, pat in module.SKIP_CLASSES.items() if pat.search(reason)), None)
+    assert first == "parallel-session", reason
 
 
 def test_the_derivation_parses_each_module_at_most_once_per_reader(

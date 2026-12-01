@@ -57,6 +57,9 @@ SERIAL_TIER: Final[dict[str, str]] = {
     "test_one_async_unwind_at_any_eval_breaker_site_leaves_no_temp_and_is_never_lost": (
         "PDF-172: PDF-146 sweep, 240.0 s dev-host solo / 580.0 s CI wall budget"
     ),
+    "tests/test_engine_gating_census.py::test_the_census_costs_under_one_second_of_cpu": (
+        "PDF-175: PDF-82 AC13 cold census derivation, 1.0 s CPU budget"
+    ),
 }
 
 EMPTY_SERIAL_NOTE: Final[str] = "serial tier: the selected paths hold no serial_timing test"
