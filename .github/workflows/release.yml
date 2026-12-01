@@ -49,12 +49,17 @@ jobs:
     name: build
     needs: gate
     runs-on: ubuntu-latest
+    # PDF-178 (B-579): this job builds the bytes `publish` uploads, so its build
+    # backend is pinned and nothing is restored from a cache. The pin is the
+    # generator of the published 1.4.1 and 1.5.0 wheels and the demo image's.
+    env:
+      UV_BUILD_CONSTRAINT: .github/build-constraints.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
+          enable-cache: false  # PDF-178: a tag build restores nothing a PR or main run wrote
           python-version: "3.13"
       - run: uv build
       # Re-asserted here and not merely in ci.yml: this is the artifact that

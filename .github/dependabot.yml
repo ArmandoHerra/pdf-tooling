@@ -2,8 +2,12 @@ version: 2
 
 # Cooldown (PDF-118): a release becomes eligible for a version-update PR only
 # after 7 days. Updates run weekly on Monday, so the latency is 7 to 13 days.
-# Dependabot security updates are disabled on this repo, so an advisory is
-# caught by `vulncheck` (every PR and weekly), and a manual bump is not delayed.
+# PDF-178: no key in this file can delay a security update, or exempt one.
+# GitHub's options reference says `cooldown` is "only available for version
+# updates, not security updates" (read 2026-11-19). Dependabot alerts and
+# security updates are disabled on this repo (repository settings, read
+# 2026-11-19), so an advisory is caught by `vulncheck` (every PR and weekly),
+# and a manual bump is not delayed. Enabling them is an operator setting.
 updates:
   # Python dependencies. `uv` (NOT `pip`) is the correct ecosystem for this
   # project: it reads pyproject.toml AND uv.lock together. The `pip` ecosystem

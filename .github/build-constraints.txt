@@ -1,0 +1,3 @@
+# PDF-178: the release build backend (UV_BUILD_CONSTRAINT in release.yml `build`).
+# Move with docs/demo/Dockerfile's pin; tests/test_release_supply_chain.py holds them equal.
+hatchling==1.33.0

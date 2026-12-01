@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import configparser
 import glob
+import os
+import re
 import sys
 import tarfile
 import tomllib
@@ -57,6 +59,11 @@ REMOVED_SDIST_MEMBER_SUFFIX = "src/pdf_tooling/cli/deprecated.py"
 
 #: PDF-124 D4. Anchored on this file, never on the CWD.
 PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
+
+#: PDF-178 D3. The release `build` job sets this to the path of the file that pins
+#: the build backend; when it is set, the built wheel must prove that backend.
+BUILD_CONSTRAINT_ENV = "UV_BUILD_CONSTRAINT"
+_BACKEND_PIN = re.compile(r"hatchling==(\d+(?:\.\d+)*)")
 
 
 def check_metadata(label: str, headers_text: str) -> list[str]:
@@ -108,6 +115,36 @@ def check_metadata(label: str, headers_text: str) -> list[str]:
     return problems
 
 
+def check_build_backend(wheel_text: str | None, constraint_text: str) -> list[str]:
+    """PDF-178 D3. The wheel's `Generator:` must be the one backend the constraint pins.
+
+    `constraint_text` must hold exactly one requirement once comments and blank
+    lines are stripped, and it must be an exact `hatchling==X.Y.Z`. A missing
+    `WHEEL` member or `Generator` header is a problem, never a pass.
+    """
+    requirements = [
+        line
+        for line in (raw.split("#", 1)[0].strip() for raw in constraint_text.splitlines())
+        if line
+    ]
+    if len(requirements) != 1:
+        return [f"build constraint must hold exactly one requirement, found {requirements!r}"]
+    match = _BACKEND_PIN.fullmatch(requirements[0])
+    if match is None:
+        return [f"build constraint {requirements[0]!r} is not an exact hatchling==X.Y.Z pin"]
+    expected = f"hatchling {match.group(1)}"
+    if wheel_text is None:
+        return ["wheel carries no *.dist-info/WHEEL member to read the build backend from"]
+    generator = HeaderParser().parsestr(wheel_text).get("Generator")
+    if generator is None:
+        return ["wheel WHEEL carries no Generator header"]
+    if generator != expected:
+        return [
+            f"wheel Generator is {generator!r}; the pin {requirements[0]!r} expects {expected!r}"
+        ]
+    return []
+
+
 def main() -> int:
     wheels = glob.glob("dist/*.whl")
     sdists = glob.glob("dist/*.tar.gz")
@@ -145,6 +182,10 @@ def main() -> int:
             (name for name in wheel_names if name.endswith(".dist-info/METADATA")), None
         )
         wheel_metadata = zf.read(metadata_member).decode("utf-8") if metadata_member else None
+        wheel_member = next(
+            (name for name in wheel_names if name.endswith(".dist-info/WHEEL")), None
+        )
+        wheel_file_text = zf.read(wheel_member).decode("utf-8") if wheel_member else None
     with tarfile.open(sdist_path) as tf:
         sdist_names = tf.getnames()
         pkg_info_member = next(
@@ -201,6 +242,17 @@ def main() -> int:
     if any(name.endswith(REMOVED_SDIST_MEMBER_SUFFIX) for name in sdist_names):
         missing.append(f"sdist {sdist_path} still carries {REMOVED_SDIST_MEMBER_SUFFIX}")
 
+    # PDF-178 D3 -- the build backend, read back from the wheel against the pin the
+    # job set. Unset is an abstention that is printed below, never silent.
+    constraint_path = os.environ.get(BUILD_CONSTRAINT_ENV)
+    if constraint_path:
+        try:
+            constraint_text = Path(constraint_path).read_text(encoding="utf-8")
+        except OSError as exc:
+            missing.append(f"cannot read {BUILD_CONSTRAINT_ENV}={constraint_path!r}: {exc}")
+        else:
+            missing.extend(check_build_backend(wheel_file_text, constraint_text))
+
     if missing:
         print("assert_artifacts: FAILED", file=sys.stderr)
         for line in missing:
@@ -221,6 +273,10 @@ def main() -> int:
     print(f"  sdist: {sdist_path}")
     print(f"  console_scripts: {sorted(EXPECTED_CONSOLE_SCRIPTS)}")
     print("  metadata: Project-URL set and Keywords match pyproject.toml in both")
+    if constraint_path:
+        print(f"  build backend: pinned by {constraint_path}, read back from the wheel")
+    else:
+        print(f"  build backend: not pinned in this job ({BUILD_CONSTRAINT_ENV} unset)")
     return 0
 
 
