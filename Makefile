@@ -469,8 +469,9 @@ docs-gate: ## Re-run the documented figures and compare them (PDF-30). NOT a pre
 	  | $(UV_RUN) python -c "$$DOCS_GATE_EPILOGUE"
 
 website: ## Build the project website and run its contract arms (PDF-91). NOT a prereq of `ci`: `make ci` is uv-only by design and a Node toolchain must not become a prerequisite of the Python gate
-	cd website && npm ci && npm run check && npm run build
-	PDF_TOOLING_WEBSITE_BUILT=1 $(UV_RUN) pytest tests/test_website_contract.py tests/test_website_i18n.py -rs -q
+	cd website && npm ci && npm run check
+	digest="$$($(UV_RUN) python tests/website_dist.py inputs-digest)" && (cd website && npm run build) && $(UV_RUN) python tests/website_dist.py stamp --inputs-digest "$$digest"
+	PDF_TOOLING_WEBSITE_BUILT=1 $(UV_RUN) pytest tests/test_website_contract.py tests/test_website_i18n.py tests/test_website_diagrams.py -rs -q
 
 website-audit: ## Fail on any high-or-critical npm advisory in website/'s lock (PDF-104). Needs network; NOT a prereq of `ci` or `website`
 	cd website && npm audit --audit-level=high

@@ -38,6 +38,14 @@ from typing import Final
 
 import pytest
 
+from test_website_contract import WEBSITE_NOT_BUILT_REASON
+from website_dist import (
+    WEBSITE_STALE_REASON,
+    DistState,
+    dist_state,
+    stale_failure_message,
+)
+
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 WEBSITE_ROOT: Final[Path] = REPO_ROOT / "website"
 WEBSITE_SRC: Final[Path] = WEBSITE_ROOT / "src"
@@ -63,14 +71,19 @@ def _require_dist() -> None:
     A skip is not a pass: in the one job whose purpose is to check the
     built site, an absent `dist` must RED, not quietly succeed.
     """
-    if (DIST_ROOT / "index.html").is_file():
+    if not (DIST_ROOT / "index.html").is_file():
+        if os.environ.get("PDF_TOOLING_WEBSITE_BUILT"):
+            pytest.fail(
+                "PDF_TOOLING_WEBSITE_BUILT is set but website/dist/index.html does not exist -- "
+                "the built-site arms cannot run and must not skip"
+            )
+        pytest.skip(WEBSITE_NOT_BUILT_REASON)
+    state, detail = dist_state(DIST_ROOT)
+    if state is DistState.FRESH:
         return
     if os.environ.get("PDF_TOOLING_WEBSITE_BUILT"):
-        pytest.fail(
-            "PDF_TOOLING_WEBSITE_BUILT is set but website/dist/index.html does not exist -- "
-            "the built-site arms cannot run and must not skip"
-        )
-    pytest.skip("website/dist is absent; build the site to run the dist-tier i18n arms")
+        pytest.fail(stale_failure_message(state, detail))
+    pytest.skip(WEBSITE_STALE_REASON)
 
 
 # --------------------------------------------------------------------------- #
@@ -430,7 +443,7 @@ def test_the_spanish_page_ships_no_javascript_either() -> None:
         assert "<script" not in html, f"{page.relative_to(DIST_ROOT)} carries a <script> tag"
 
 
-# D1 wording, re-declared here so this module needs no cross-test import. The
+# D1 wording, re-declared here rather than imported from the PDF-171 module. The
 # source-tier definition lives in tests/test_pdf171_site_tagline.py.
 TRUE_TAGLINE_EN: Final[str] = (
     "The common PDF chores. One safe CLI. Apache-2.0. MPL-2.0 dependency disclosed."
