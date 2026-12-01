@@ -20,6 +20,13 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-176] Return the typed envelope, not a traceback, on the compress --images and enc_nopages crashes — 2026-12-01
+
+- **`compress --images downsample|recompress`** on a damaged PDF now exits `1` with `could not read PDF: …` instead of a Python traceback. In a batch, the damaged file is recorded as that row's failure and the other files are still compressed. `--dry-run` predicts the same failure: the preview now runs the image pass in memory, so it costs about what the real run's image pass does.
+- **`compress --images downsample|recompress` on an encrypted PDF** now uses the supplied password. With the correct password it compresses the file, where it used to crash. With no password it exits `6`.
+- **An encrypted PDF whose page tree is damaged**, opened with the correct password, now exits `1` with `could not read PDF: …` on `text`, `tables`, `rasterize`, `merge`, `extract`, `delete`, `reorder`, `watermark`, `stamp` (either operand) and `meta set`, instead of a traceback. `meta set` does the same on an unencrypted PDF with no page tree.
+- Unchanged: no exit code, JSON key, flag or `schema_version` changes; `--images keep` is byte-identical.
+
 ## [PDF-175] Move the census CPU budget into the serial timing tier — 2026-12-01
 
 - **Tests only; no product change.** The census CPU arm (PDF-82 AC13, 1.0 s, unchanged) is now a member of the serial timing tier: `make test` and `make cover` judge it alone after the parallel pass, never under this suite's own workers (`B-575`, `6c5bbd77a5`). Its docstring no longer claims that the minimum of the reps is contention-proof.
