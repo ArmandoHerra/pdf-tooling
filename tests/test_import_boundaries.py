@@ -4633,6 +4633,35 @@ PLANTED_EAGER_IMPORT: Final = "hypothesis"
 #: `PLANTED_EAGER_IMPORT` alone.
 PLANTED_EAGER_BALLAST: Final = "bandit"
 
+#: PDF-179 / B-584. The largest single-dependency-bump shrink observed in a
+#: planted library: `hypothesis` 6.170.2 -> 6.170.15, `import hypothesis`
+#: 277 -> 214 modules (X-1369; re-measured 284 -> 221 net of floor at drafting,
+#: the same delta). A measurement, not a choice.
+PLANT_SHRINK_OBSERVED_MODULES: Final = 63
+
+#: How far the planted census must clear `HELP_MODULE_CEILING`. Derived, not
+#: picked: one more shrink of the largest observed size must leave the control
+#: still reddening, so the margin arm fires while the ceiling arm still works.
+#: Upper bound from measurement: the smallest healthy slack at 251fcfd is 77 on
+#: CI's `make cover` leg (3.13) and 75 at 3.11 under coverage; a margin above
+#: that reds a healthy plant. A red here is answered by a HEAVIER plant
+#: (`PLANTED_EAGER_BALLAST`), never by a smaller margin and never by moving
+#: `HELP_MODULE_CEILING`.
+PLANT_MARGIN_MODULES: Final = PLANT_SHRINK_OBSERVED_MODULES
+
+
+def plant_margin_shortfall(total: int, ceiling: int, margin: int) -> str | None:
+    """None when the planted census clears *ceiling* by at least *margin*, else the red."""
+    if total - ceiling >= margin:
+        return None
+    return (
+        f"plant too light: {total} modules clears the {ceiling} ceiling by "
+        f"{total - ceiling}, need {margin}. The planted control "
+        f"({PLANTED_EAGER_IMPORT} + {PLANTED_EAGER_BALLAST}) is one dependency bump from "
+        "disarming; make the plant heavier (PLANTED_EAGER_BALLAST), never lower "
+        "PLANT_MARGIN_MODULES or move HELP_MODULE_CEILING (PDF-179, B-584)."
+    )
+
 
 def _entry_with_a_planted_eager_import(tmp_path: Path) -> Path:
     """An entry script that imports a heavy package at module scope, then runs
@@ -4722,6 +4751,8 @@ def test_a_planted_eager_import_reddens_section_6(tmp_path: Path) -> None:
     assert PLANTED_EAGER_IMPORT in unexpected, (
         f"Section 6's allowlist did not notice {PLANTED_EAGER_IMPORT}: {unexpected}"
     )
+    shortfall = plant_margin_shortfall(planted.total, HELP_MODULE_CEILING, PLANT_MARGIN_MODULES)
+    assert shortfall is None, shortfall
     assert planted.total > HELP_MODULE_CEILING, (
         f"Section 6's ceiling did not notice the plant: {planted.total} modules against a "
         f"{HELP_MODULE_CEILING} ceiling"
@@ -4730,6 +4761,48 @@ def test_a_planted_eager_import_reddens_section_6(tmp_path: Path) -> None:
         "the planted module IS an engine library, so the pre-existing "
         "test_no_engine_library_is_imported_at_module_scope would have caught it too and "
         "this section would have proved nothing new"
+    )
+
+
+@pytest.mark.parametrize(
+    ("total", "too_light"),
+    [
+        pytest.param(320, True, id="slack-0"),
+        pytest.param(321, True, id="slack-1"),
+        pytest.param(382, True, id="slack-62"),
+        pytest.param(383, False, id="slack-63"),
+        pytest.param(499, False, id="slack-179"),
+    ],
+)
+def test_pdf179_plant_margin_shortfall_reds_a_plant_that_clears_the_ceiling_by_too_little(
+    total: int, too_light: bool
+) -> None:
+    """A plant that clears the ceiling by less than the margin is red, even though
+    the ceiling alone (`total > 320`) would accept it."""
+    verdict = plant_margin_shortfall(total, 320, 63)
+
+    assert (verdict is not None) == too_light, (
+        f"{total} modules clears 320 by {total - 320}: expected too_light={too_light}, "
+        f"got {verdict!r}"
+    )
+    needles = (
+        ("plant too light: ", f"{total} modules", f"by {total - 320}", "need 63")
+        + ("hypothesis", "bandit", "HELP_MODULE_CEILING")
+        if too_light
+        else ()
+    )
+    for needle in needles:
+        assert verdict is not None and needle in verdict, f"{needle!r} missing from {verdict!r}"
+
+
+def test_pdf179_the_plant_margin_covers_the_observed_shrink() -> None:
+    assert PLANT_MARGIN_MODULES >= PLANT_SHRINK_OBSERVED_MODULES, (
+        "the margin must cover the largest observed single-bump shrink (X-1369); answer a "
+        "red with a HEAVIER plant, never a smaller margin"
+    )
+    assert PLANT_SHRINK_OBSERVED_MODULES == 63, (
+        "X-1369 measured hypothesis 277 -> 214 modules (63); a heavier plant is the "
+        "response to a lighter library, not a re-measured margin"
     )
 
 

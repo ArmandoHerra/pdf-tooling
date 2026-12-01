@@ -20,6 +20,11 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-179] Pin the planted-import control's margin over the ceiling — 2026-12-01
+
+- **Tests only; no product change.** Section 6's planted red control now requires the planted `--help` census to clear the 320-module `HELP_MODULE_CEILING` by at least 63 modules, and fails with `plant too light: …` when a dependency makes the plant lighter, instead of silently disarming as it did when `hypothesis` 6.170.15 dropped 63 modules (`B-584`).
+- The 63 is the largest single-bump shrink observed for a planted library; the smallest healthy slack measured at `251fcfd` was 77 on CI's coverage leg (3.13) and 178–187 on every `make test` leg. `HELP_MODULE_CEILING` is unchanged.
+
 ## [PDF-178] Close the audit supply-chain follow-ups — 2026-12-01
 
 - The release `build` job now pins its build backend. `UV_BUILD_CONSTRAINT` points at `.github/build-constraints.txt`: `hatchling==1.33.0`, the backend that built the published 1.4.1 and 1.5.0 wheels and the demo image's pin. The job also no longer restores the uv cache (`enable-cache: false`) before building what `publish` uploads.
