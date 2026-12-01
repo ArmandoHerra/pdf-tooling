@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-177] Re-stamp Upgrading to 1.4 and give it an antirot arm — 2026-12-01
+
+- **Docs and tests only; no product change.** README `## Upgrading to 1.4` now says the changes shipped in `1.4.1` on 2026-10-31, and its provenance stamp is re-derived at `04872b4` on 2026-12-01 (`B-566`, `7e028fe786`). A sentence after the table says the row-1 "other dry runs print no such line" clause describes `1.4` and points at `## Upgrading to 1.5`.
+- `tests/test_docs_antirot.py` gains `MIGRATION_HEADING_1_4`, the derivation record `UPGRADING_1_4_DERIVATION`, the pure helper `derivation_complaints`, and three tests: a stale stamp, or a prose edit made without a re-stamp, now turns the suite red.
+- The README comparison's pdfly Encryption cell reads `decrypt` only, no encrypt command listed, re-read against pdfly `0.7.0` (the `X-1371` ride-along).
+
 ## [PDF-185] Run the serial timing tier in its own CI serial-timing job — 2026-11-30
 
 - **CI and build only; no product change.** A new `serial-timing` CI job runs the serial timing tier (PDF-172) alone, on the same interpreter × runner matrix as `test`, and uploads each leg's serial junit. The `test`, `engines-present` and `without-engines` legs set `SERIAL_TIER_MODE=skip`, so the tier adds no wall time to them (`OR-107`). The job's `timeout-minutes` (28) is derived by the PDF-29 rule from the measured tier time.

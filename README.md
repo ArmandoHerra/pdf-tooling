@@ -127,14 +127,14 @@ Cells are read from each project's own README or documentation. "Not listed" mea
 | pdf-tooling | `Apache-2.0` | Python | yes (`tesseract`) | yes (LibreOffice) | yes | no; Linux and macOS on Apple silicon | you want the common chores behind a single CLI with a public JSON and exit-code contract, a global `--dry-run`, and nothing AGPL, GPL or LGPL on the call graph |
 | qpdf | `Apache-2.0` | C++ | no; it does not render PDFs or extract text | not listed | yes | yes (release assets) | you need linearization, encryption, splitting, merging or inspection from a native binary or a C++ library. pdf-tooling reaches the qpdf library through `pikepdf` |
 | pdfcpu | `Apache-2.0` | Go | not listed | not listed | yes | yes (release assets) | you need Windows binaries, a Go library, or commands pdf-tooling does not have: `bookmarks`, `attachments`, `portfolio`, `form`, `signatures`, `nup` and `booklet` |
-| pdfly | `BSD-3-Clause` | Python, on pypdf | not listed | not listed | not listed | not stated; pure Python | you want a small pure-Python CLI that can `sign` a PDF and verify it with `check-sign`, or lay pages out with `booklet` |
+| pdfly | `BSD-3-Clause` | Python, on pypdf | not listed | not listed | `decrypt` only; no encrypt command listed | not stated; pure Python | you want a small pure-Python CLI that can `sign` a PDF and verify it with `check-sign`, or lay pages out with `booklet` |
 | OCRmyPDF | `MPL-2.0` | Python | yes; adding a text layer is its purpose | not listed | not listed | yes (native Windows install documented) | OCR is the whole job and you need `--deskew`, `--rotate-pages`, PDF/A output via `--output-type pdfa` or `--jobs` for multi-core runs; pdf-tooling's `ocr` offers `--lang`, `--dpi`, `--psm`, `--pages` and `--skip-text-pages` |
 
 Sources:
 
 - qpdf: <https://github.com/qpdf/qpdf> (README, license and release assets).
 - pdfcpu: <https://github.com/pdfcpu/pdfcpu> (README feature and command lists, license and release assets).
-- pdfly: <https://github.com/py-pdf/pdfly> (README command list and license; `pyproject.toml` dependencies) and <https://pdfly.readthedocs.io>.
+- pdfly: <https://github.com/py-pdf/pdfly> (README command list and license; `pyproject.toml` dependencies) and <https://pdfly.readthedocs.io>. This row was re-read against pdfly `0.7.0` on `2026-12-01`.
 - OCRmyPDF: <https://github.com/ocrmypdf/OCRmyPDF> (README features and options, license) and <https://ocrmypdf.readthedocs.io/en/latest/installation.html> (native Windows install).
 - pikepdf: <https://github.com/pikepdf/pikepdf> (README: based on qpdf).
 - pdf-tooling: this README, `pdftooling ocr --help` and `pdftooling doctor`.
@@ -342,7 +342,7 @@ Re-derived at `7ceb349` on `2026-11-01`.
 
 ## Upgrading to 1.4
 
-A `1.3.x` invocation or script that relied on any of the following observes a different exit code, message or output at `1.4`. These changes are on `main` and ship in the first `1.4` release.
+A `1.3.x` invocation or script that relied on any of the following observes a different exit code, message or output at `1.4`. These changes shipped in `1.4.1` on 2026-10-31.
 
 | In 1.3.x | In 1.4 | What to change |
 |---|---|---|
@@ -353,11 +353,13 @@ A `1.3.x` invocation or script that relied on any of the following observes a di
 | `encrypt --in-place` on an already-encrypted input answered with the plaintext-backup refusal ("would leave an UNENCRYPTED copy at <name>.bak; pass --no-backup"), including where the directory is not writable | it answers `this document is already encrypted; run 'pdftooling decrypt' first` first, with the input as the error `path`. Exit code `5` is unchanged, and `--dry-run` predicts the same message | decrypt the input first. A script that matched the old text for this case should match `already encrypted` |
 | `meta get` on a file whose `/Prev` cross-reference chain is cyclic or broken reported `prior_revisions` with no sign that it was a guess | `meta get` carries a `warnings` entry, echoed as a `warning:` line, saying `prior_revisions may be too high: the file's cross-reference chain (/Prev) is cyclic or broken, so earlier revisions were counted from its startxref keywords`; `prior_revisions` is then an upper estimate. Exit code `0`, no key added | treat `prior_revisions` as an upper bound when that warning is present |
 
+The `atomicity degraded` row describes `1.4`. From `1.5`, the dry runs of the other writing verbs predict that entry too: see the `atomicity degraded` row of `## Upgrading to 1.5` above.
+
 `schema_version` stays `1`, the published exit-code table is unchanged (the `encrypt --in-place` change moves which refusal answers first, within the existing code `5`), and no verb or flag was removed. The changelog date correction (`B-552`) and the tests added with these changes have no script-observable effect.
 
 The first `1.4` release on PyPI is `1.4.1`: `v1.4.0` was tagged but never published. `1.4.1` also requires pypdf `>=6.21.4`, which clears the denial-of-service advisories published against `6.21.2`.
 
-Re-derived at `e7384d2` on `2026-10-30`.
+Re-derived at `04872b4` on `2026-12-01`.
 
 ## Upgrading to 1.3.1
 
