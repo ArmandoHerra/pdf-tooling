@@ -67,9 +67,24 @@ SERIAL_PYTEST_ARGS = $(filter-out --junitxml=% --junit-xml=%,$(PYTEST_ARGS)) \
   $(patsubst --junitxml=%.xml,--junitxml=%.serial.xml,$(filter --junitxml=%.xml,$(PYTEST_ARGS))) \
   $(patsubst --junit-xml=%.xml,--junit-xml=%.serial.xml,$(filter --junit-xml=%.xml,$(PYTEST_ARGS)))
 
+# PDF-185: which steps `make test` / `make cover` run. `both` (the default) runs the parallel
+# pass, then the serial timing tier; `make ci`, every local gate and the pre-land gate use it.
+# CI's suite legs set `skip` (the tier runs in the dedicated `serial-timing` job instead), and
+# that job sets `only`. `skip` is refused off GitHub Actions, so an exported variable can never
+# drop the tier from a local gate; `make cover` refuses `only` (it would skip the coverage run).
+SERIAL_TIER_MODE ?= both
+
 test: ## Run the test suite
 	@if [ -n "$(filter --junitxml --junit-xml,$(PYTEST_ARGS))" ]; then echo "make test: spell it --junitxml=PATH.xml; the serial timing step writes PATH.serial.xml beside it (PDF-172)" >&2; exit 2; fi
-	rc=0; $(UV_RUN) pytest $(PYTEST_ARGS) || rc=$$?; $(UV_RUN) pytest $(SERIAL_PYTEST_ARGS) $(SERIAL_TIER_ARGS) || rc=$$?; exit $$rc
+	@case "$(SERIAL_TIER_MODE)" in \
+	  both|only) ;; \
+	  skip) [ "$$GITHUB_ACTIONS" = true ] || { echo "make test: SERIAL_TIER_MODE=skip is honoured only on GitHub Actions; every local gate runs the serial timing tier (PDF-185)" >&2; exit 2; } ;; \
+	  *) echo "make test: SERIAL_TIER_MODE must be both, skip or only, not '$(SERIAL_TIER_MODE)' (PDF-185)" >&2; exit 2 ;; \
+	esac
+	if [ "$(SERIAL_TIER_MODE)" != only ]; then rc=0; $(UV_RUN) pytest $(PYTEST_ARGS) || rc=$$?; else rc=0; fi; \
+	if [ "$(SERIAL_TIER_MODE)" != skip ]; then $(UV_RUN) pytest $(SERIAL_PYTEST_ARGS) $(SERIAL_TIER_ARGS) || rc=$$?; \
+	else echo "::notice title=serial timing tier::not run in this job (SERIAL_TIER_MODE=skip); the serial-timing job runs it (PDF-185)"; fi; \
+	exit $$rc
 
 test-e2e: ## Run only the subprocess-level CLI tests
 	uv run pytest -m e2e
@@ -92,6 +107,12 @@ cover: ## Run the suite under coverage against the project's floor
 	# dependency -- guarding `ci` too would self-deadlock `make ci` against
 	# its own prerequisite.
 	@if [ -n "$(filter --junitxml --junit-xml,$(PYTEST_ARGS))" ]; then echo "make cover: spell it --junitxml=PATH.xml; the serial timing step writes PATH.serial.xml beside it (PDF-172)" >&2; exit 2; fi
+	@case "$(SERIAL_TIER_MODE)" in \
+	  both) ;; \
+	  skip) [ "$$GITHUB_ACTIONS" = true ] || { echo "make cover: SERIAL_TIER_MODE=skip is honoured only on GitHub Actions; every local gate runs the serial timing tier (PDF-185)" >&2; exit 2; } ;; \
+	  only) echo "make cover: SERIAL_TIER_MODE=only would skip the coverage run; use make test SERIAL_TIER_MODE=only (PDF-185)" >&2; exit 2 ;; \
+	  *) echo "make cover: SERIAL_TIER_MODE must be both, skip or only, not '$(SERIAL_TIER_MODE)' (PDF-185)" >&2; exit 2 ;; \
+	esac
 	@lock="$(CURDIR)/.make-cover.lock"; \
 	if ! mkdir "$$lock" 2>/dev/null; then \
 	  holder="$$(cat "$$lock/pid" 2>/dev/null)"; \
@@ -114,9 +135,12 @@ cover: ## Run the suite under coverage against the project's floor
 	echo "$$$$" > "$$lock/pid"; \
 	trap 'rm -rf "$$lock"' EXIT INT TERM; \
 	rc=0; \
+	if [ "$(SERIAL_TIER_MODE)" != only ]; then \
 	COVERAGE_FILE=$(CURDIR)/.coverage \
 	  $(UV_RUN) pytest --cov=pdf_tooling --cov-report=term-missing --cov-fail-under=85 $(PYTEST_ARGS) || rc=$$?; \
-	$(UV_RUN) pytest $(SERIAL_PYTEST_ARGS) $(SERIAL_TIER_ARGS) || rc=$$?; \
+	fi; \
+	if [ "$(SERIAL_TIER_MODE)" != skip ]; then $(UV_RUN) pytest $(SERIAL_PYTEST_ARGS) $(SERIAL_TIER_ARGS) || rc=$$?; \
+	else echo "::notice title=serial timing tier::not run in this job (SERIAL_TIER_MODE=skip); the serial-timing job runs it (PDF-185)"; fi; \
 	exit $$rc
 
 fmt: ## Format the tree

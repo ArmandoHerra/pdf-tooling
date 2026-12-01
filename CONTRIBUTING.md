@@ -90,6 +90,7 @@ typecheck
 test
 engines-present
 without-engines
+serial-timing
 sast
 vulncheck
 secret-scan
@@ -100,7 +101,7 @@ website
 dco
 ```
 
-The `test` entry above reports a check per matrix leg — a Python version crossed with a runner, not a bare name — so the merge gate watches more entries than this list shows. And changing the CI job set or its matrix means the branch protection's required contexts must be regenerated from the live check-run API: a stale required context that can never report blocks a merge forever, which is worse than requiring nothing at all.
+The `test` and `serial-timing` entries above each report a check per matrix leg — a Python version crossed with a runner, not a bare name — so the merge gate watches more entries than this list shows. And changing the CI job set or its matrix means the branch protection's required contexts must be regenerated from the live check-run API: a stale required context that can never report blocks a merge forever, which is worse than requiring nothing at all.
 
 ## What a change must not do
 

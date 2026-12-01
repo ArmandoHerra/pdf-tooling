@@ -202,23 +202,26 @@ def load_manifest() -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_independent_scan_finds_thirteen_jobs_twenty_legs_twenty_three_gating_steps() -> None:
+def test_the_independent_scan_finds_fourteen_jobs_twenty_eight_legs_twenty_four_gating_steps() -> (
+    None
+):
     """PDF-91: `website` is a new single-leg job with one gating step
     (`make website`), re-derived at implementation HEAD -- 11/18/20 -> 12/19/21.
     PDF-34 D4 made the previous move, `docs-gate`'s: 10/17/19 -> 11/18/20.
     PDF-104: one gating step inside website, 12/19/21 -> 12/19/22.
     PDF-117: `startup-latency`, one single-leg job with one gating step
-    (`make startup-gate`), 12/19/22 -> 13/20/23."""
+    (`make startup-gate`), 12/19/22 -> 13/20/23.
+    PDF-185: `serial-timing`, an 8-leg job with one gating step, 13/20/23 -> 14/28/24."""
     names, leg_count, gating_counts = independent_derive_from_ci()
-    assert len(names) == 13, names
-    assert leg_count == 20, leg_count
-    assert sum(gating_counts.values()) == 23, gating_counts
+    assert len(names) == 14, names
+    assert leg_count == 28, leg_count
+    assert sum(gating_counts.values()) == 24, gating_counts
 
 
 def test_manifest_parses_with_tomllib_and_declares_schema_version_1() -> None:
     manifest = load_manifest()
     assert manifest["schema_version"] == 1
-    assert len(manifest["check"]) == 23
+    assert len(manifest["check"]) == 24
 
 
 _AUDIT_RECIPE: Final[str] = "cd website && npm audit --audit-level=high"
@@ -707,6 +710,7 @@ _PDF02_EXPECTED_JOBS: Final[tuple[str, ...]] = (
     "test",
     "engines-present",
     "without-engines",
+    "serial-timing",
     "sast",
     "vulncheck",
     "secret-scan",
@@ -1429,13 +1433,14 @@ def test_pdf59_ac5_pdf02_expected_jobs_is_unmoved_by_this_spec() -> None:
     name is a correction belonging to whichever spec next authorises a move
     here, not a silent side effect of this one.
     """
-    assert len(_PDF02_EXPECTED_JOBS) == 13, _PDF02_EXPECTED_JOBS
+    assert len(_PDF02_EXPECTED_JOBS) == 14, _PDF02_EXPECTED_JOBS
     assert _PDF02_EXPECTED_JOBS == (
         "lint",
         "typecheck",
         "test",
         "engines-present",
         "without-engines",
+        "serial-timing",
         "sast",
         "vulncheck",
         "secret-scan",

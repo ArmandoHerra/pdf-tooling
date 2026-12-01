@@ -59,7 +59,7 @@ TREND_FILE: Final[Path] = PERF_DIR / "gate-timings.jsonl"
 #: `timeout-minutes` may never exceed this. Design §7.
 TIMEOUT_CEILING: Final = ceiling("test_gate_budget.py::TIMEOUT_CEILING")
 
-#: The thirteen jobs, re-derived from the mapping rather than asserted from
+#: The fourteen jobs, re-derived from the mapping rather than asserted from
 #: memory. PDF-34 D4/X-472 coordinate 1: `docs-gate` moved this 10 -> 11,
 #: consumed at `test_ci_yml_parses_to_exactly_twelve_jobs` (renamed
 #: accordingly) and at `test_every_timeout_is_preceded_by_its_derivation`
@@ -71,8 +71,10 @@ TIMEOUT_CEILING: Final = ceiling("test_gate_budget.py::TIMEOUT_CEILING")
 #: (`test_ci_yml_parses_to_exactly_twelve_jobs`). PDF-117 moves it 12 -> 13 the
 #: same way: `startup-latency` lands with its own derived bound and derivation
 #: comment in this same commit, and the reader is renamed
-#: (`test_ci_yml_parses_to_exactly_thirteen_jobs`).
-EXPECTED_JOB_COUNT: Final = 13
+#: (`test_ci_yml_parses_to_exactly_thirteen_jobs`). PDF-185 moves it 13 -> 14 the same way:
+#: `serial-timing` lands with its own derived bound and derivation comment in this same commit
+#: (`test_ci_yml_parses_to_exactly_fourteen_jobs`).
+EXPECTED_JOB_COUNT: Final = 14
 
 
 # --------------------------------------------------------------------------- #
@@ -332,7 +334,7 @@ def test_the_shell_string_test_is_not_mistaken_for_a_worker_count() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_ci_yml_parses_to_exactly_thirteen_jobs() -> None:
+def test_ci_yml_parses_to_exactly_fourteen_jobs() -> None:
     jobs = ci_jobs()
     assert len(jobs) == EXPECTED_JOB_COUNT, sorted(jobs)
 

@@ -42,7 +42,7 @@
 # file and the workflow ever disagree -- and this file now also sits inside
 # tests/test_gate_parity.py's stale-count guard.
 #
-# Applying this rule to ci.yml yields 23 gating steps across the 13 jobs --
+# Applying this rule to ci.yml yields 24 gating steps across the 14 jobs --
 # reproduced, today and at every commit, by
 # `uv run python scripts/gate_parity.py check`.
 #
@@ -137,6 +137,17 @@ job = "without-engines"
 step = "uv run python scripts/assert_skips.py junit-without-engines.xml"
 local = "engines-hidden"
 in_make_ci = false
+
+# --- serial-timing ------------------------------------------------------------ #
+
+[[check]]
+job = "serial-timing"
+step = "make test PYTEST_ARGS=--junitxml=junit-serial-timing.xml"
+local = "cover"
+in_make_ci = true
+partial = "1 of 8 legs"
+reason = "needs-ci-host"
+note = "CI sets SERIAL_TIER_MODE=only here and skip on the suite legs (PDF-185); locally `make cover` (and `make test`) run the tier after the parallel pass."
 
 # --- sast / vulncheck ------------------------------------------------------- #
 
