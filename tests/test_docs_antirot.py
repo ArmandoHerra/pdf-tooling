@@ -5363,6 +5363,7 @@ MIGRATION_HEADING_1_2 = "## Upgrading to 1.2\n"
 # Whole-line match: the newline keeps `## Upgrading to 1.3.1` from counting as this heading.
 MIGRATION_HEADING_1_3 = "## Upgrading to 1.3\n"
 MIGRATION_HEADING_1_3_1 = "## Upgrading to 1.3.1\n"
+MIGRATION_HEADING_1_4 = "## Upgrading to 1.4\n"
 RENDER_BUDGET_HEADING = "## Render budget"
 
 
@@ -6202,3 +6203,80 @@ def test_the_1_3_1_section_exists_ordered_and_commit_anchored() -> None:
     body = _section_body_after(text, MIGRATION_HEADING_1_3_1).rstrip()
     assert PROVENANCE_PATTERN.search(body), "the 1.3.1 section does not end with a provenance line"
     assert MIGRATION_BOUNDING_SENTENCE_ANCHOR in body
+
+
+# PDF-177 (B-566, 7e028fe786)
+#: PDF-177. The commit and date the 1.4 section was last re-derived at, and the
+#: sha256 of its prose (heading line excluded, provenance line excluded, trailing
+#: whitespace stripped). An edit to the prose, or a stamp that is not this pair,
+#: is red until every row is re-derived at HEAD, the stamp is rewritten and this
+#: record is updated in the same commit.
+UPGRADING_1_4_DERIVATION: Final[tuple[str, str, str]] = (
+    "04872b4",
+    "2026-12-01",
+    "6b77a62c110db8d113d79fe3039ced82678fcd6b0b573414e86fc6012521ef99",
+)
+
+
+def derivation_complaints(text: str, heading: str, record: tuple[str, str, str]) -> list[str]:
+    """Complaints about a migration section whose stamp or prose is not its record."""
+    sha, date, digest = record
+    remedy = "re-derive every row at HEAD, then rewrite the stamp and the record"
+    body = _section_body_after(text, heading).rstrip()
+    head, _, stamp_line = body.rpartition("\n")
+    prose = head.rstrip()
+    name = heading.strip()
+    match = PROVENANCE_PATTERN.search(stamp_line)
+    complaints: list[str] = []
+    if match is None:
+        complaints.append(f"{name} does not end with a provenance line")
+    elif match.groups() != (sha, date):
+        complaints.append(
+            f"{name} is stamped {match.groups()}, "
+            f"but its derivation record is {(sha, date)}: {remedy}"
+        )
+    actual = hashlib.sha256(prose.encode("utf-8")).hexdigest()
+    if actual != digest:
+        complaints.append(
+            f"{name} prose hashes to {actual}, but its derivation record holds {digest}: {remedy}"
+        )
+    return complaints
+
+
+def test_the_1_4_section_exists_ordered_and_commit_anchored() -> None:
+    text = read("README.md")
+    assert text.count(MIGRATION_HEADING_1_4) == 1
+    after = text.split(MIGRATION_HEADING_1_4, 1)[1]
+    next_heading = after.split("\n## ", 1)[1].split("\n", 1)[0] + "\n"
+    assert "## " + next_heading == MIGRATION_HEADING_1_3_1, (
+        "## Upgrading to 1.4 must sit directly above ## Upgrading to 1.3.1"
+    )
+    body = _section_body_after(text, MIGRATION_HEADING_1_4).rstrip()
+    assert PROVENANCE_PATTERN.search(body), "the 1.4 section does not end with a provenance line"
+    assert MIGRATION_BOUNDING_SENTENCE_ANCHOR in body
+
+
+def test_the_1_4_section_matches_its_derivation_record() -> None:
+    complaints = derivation_complaints(
+        read("README.md"), MIGRATION_HEADING_1_4, UPGRADING_1_4_DERIVATION
+    )
+    assert complaints == [], "\n".join(complaints)
+
+
+def test_the_1_4_derivation_arm_reddens_on_a_stale_stamp_and_on_an_unstamped_edit() -> None:
+    heading = "## Upgrading to 9.9\n"
+    prose = "\nA scratch row.\n\n" + MIGRATION_BOUNDING_SENTENCE_ANCHOR + "."
+    digest = hashlib.sha256(prose.rstrip().encode("utf-8")).hexdigest()
+    record = ("abcdef0", "2026-01-01", digest)
+
+    def scratch(body: str, stamp: tuple[str, str]) -> str:
+        sha, date = stamp
+        return f"# Title\n\n{heading}{body}\n\nRe-derived at `{sha}` on `{date}`.\n\n## Next\n"
+
+    assert derivation_complaints(scratch(prose, ("abcdef0", "2026-01-01")), heading, record) == []
+    stale = derivation_complaints(scratch(prose, ("e7384d2", "2026-10-30")), heading, record)
+    assert any("is stamped" in c for c in stale), stale
+    edited = derivation_complaints(
+        scratch(prose + " More.", ("abcdef0", "2026-01-01")), heading, record
+    )
+    assert any("prose hashes" in c for c in edited), edited
