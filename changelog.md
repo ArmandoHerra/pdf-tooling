@@ -20,6 +20,11 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-180] Test-hygiene batch 2: stale website dist detection and a deterministic good.pdf — 2026-12-01
+
+- **Tests and the `make website` recipe only; no product change.** The website dist-tier arms now run only on a `dist` whose build stamp matches the current `website/` inputs and its own content; a stale or unstamped `dist` skips with a `make website` rebuild reason (`website-not-built` class), and fails under `make website` (`B-583`). `make website` now also gates `tests/test_website_diagrams.py`.
+- The PDF-156 `world` fixtures (`good.pdf`, `good2.pdf`, `x.pdf`, `multi.pdf`, `truncated.pdf`) are byte-identical build to build: fixed `SOURCE_DATE_EPOCH` and a `deterministic_id` re-save of the `compress` outputs (`B-567`).
+
 ## [PDF-179] Pin the planted-import control's margin over the ceiling — 2026-12-01
 
 - **Tests only; no product change.** Section 6's planted red control now requires the planted `--help` census to clear the 320-module `HELP_MODULE_CEILING` by at least 63 modules, and fails with `plant too light: …` when a dependency makes the plant lighter, instead of silently disarming as it did when `hypothesis` 6.170.15 dropped 63 modules (`B-584`).

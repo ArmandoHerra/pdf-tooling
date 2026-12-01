@@ -294,6 +294,64 @@ class World:
         return self.run(argv, self.cell(), *fmt)
 
 
+#: PDF-180 (`B-567`). Every product call in the world builder runs with a fixed
+#: `SOURCE_DATE_EPOCH`, so reportlab stamps no wall-clock date.
+WORLD_BUILD_ENV_EPOCH: Final[str] = "0"
+
+
+def _resave_deterministic(path: Path) -> None:
+    """Re-save one `compress` output with the product's own save kwargs plus a
+    deterministic trailer `/ID` (`compress` regenerates `/ID[1]` randomly). The
+    bytes stay the product's output except that `/ID`, so the `did not shrink`
+    precondition (E2) still holds."""
+    import pikepdf
+
+    scratch = path.with_name(path.name + ".resave")
+    with pikepdf.open(path) as pdf:
+        pdf.save(
+            scratch,
+            object_stream_mode=pikepdf.ObjectStreamMode.generate,
+            compress_streams=True,
+            recompress_flate=True,
+            normalize_content=False,
+            deterministic_id=True,
+        )
+    os.replace(scratch, path)
+
+
+def build_world_fixtures(fixtures: Path, tabular: Path | None = None) -> None:
+    """Build the world's fixture files into `fixtures` (PDF-180 D4).
+
+    Byte-identical build to build for `x.pdf`, `good.pdf`, `good2.pdf`,
+    `multi.pdf` and `truncated.pdf`; `enc.pdf` stays random by construction (AES
+    salt). `tabular` (the corpus file) is copied in when given."""
+    env = {**os.environ, "SOURCE_DATE_EPOCH": WORLD_BUILD_ENV_EPOCH}
+
+    def product(*argv: str) -> None:
+        done = run_cli(*argv, "-o", "json", stdin="", env=env, cwd=fixtures)
+        assert done.returncode == 0, (argv, done.stderr)
+
+    (fixtures / "a.txt").write_text("hello\n")
+    (fixtures / "pw").write_text("secret\n")
+    product("create", "a.txt", "-O", "x.pdf")
+    product("compress", "x.pdf", "-O", "good.pdf")  # does not shrink (E2)
+    _resave_deterministic(fixtures / "good.pdf")
+    product("compress", "x.pdf", "-O", "good2.pdf")
+    _resave_deterministic(fixtures / "good2.pdf")
+    product("merge", "good.pdf", "good.pdf", "good.pdf", "-O", "multi.pdf")
+    product(
+        "encrypt", "good.pdf", "--user-password-file", "pw", "--owner-password-file", "pw",
+        "-O", "enc.pdf",
+    )  # fmt: skip
+    whole = (fixtures / "good.pdf").read_bytes()
+    (fixtures / "truncated.pdf").write_bytes(whole[: len(whole) // 2])
+    from PIL import Image
+
+    Image.new("RGB", (40, 30), (200, 10, 10)).save(fixtures / "p.png")
+    if tabular is not None:
+        shutil.copy(tabular, fixtures / "tabular.pdf")
+
+
 @pytest.fixture(scope="module")
 def world(tmp_path_factory: pytest.TempPathFactory, corpus: Any) -> Iterator[World]:
     primary = tmp_path_factory.mktemp("pdf156")
@@ -307,27 +365,7 @@ def world(tmp_path_factory: pytest.TempPathFactory, corpus: Any) -> Iterator[Wor
     xdev = Path(tempfile.mkdtemp(dir=directory, prefix="pdf156-xdev-"))
     fixtures = primary / "fixtures"
     fixtures.mkdir()
-
-    def product(*argv: str) -> None:
-        done = run_cli(*argv, "-o", "json", stdin="", cwd=fixtures)
-        assert done.returncode == 0, (argv, done.stderr)
-
-    (fixtures / "a.txt").write_text("hello\n")
-    (fixtures / "pw").write_text("secret\n")
-    product("create", "a.txt", "-O", "x.pdf")
-    product("compress", "x.pdf", "-O", "good.pdf")  # does not shrink (E2)
-    product("compress", "x.pdf", "-O", "good2.pdf")
-    product("merge", "good.pdf", "good.pdf", "good.pdf", "-O", "multi.pdf")
-    product(
-        "encrypt", "good.pdf", "--user-password-file", "pw", "--owner-password-file", "pw",
-        "-O", "enc.pdf",
-    )  # fmt: skip
-    whole = (fixtures / "good.pdf").read_bytes()
-    (fixtures / "truncated.pdf").write_bytes(whole[: len(whole) // 2])
-    from PIL import Image
-
-    Image.new("RGB", (40, 30), (200, 10, 10)).save(fixtures / "p.png")
-    shutil.copy(corpus.path("tabular"), fixtures / "tabular.pdf")
+    build_world_fixtures(fixtures, corpus.path("tabular"))
     try:
         yield World(primary, xdev, fixtures)
     finally:
@@ -869,3 +907,38 @@ def test_ac12_alias_two_spellings(world: World) -> None:
     in_place = world.run(("compress", "ip-link.pdf", "--in-place", "-y"), cell)
     assert in_place.rc == 0
     assert writer_entries(in_place.warnings) == [in_place_expected]
+
+
+def test_pdf180_the_world_fixtures_are_byte_identical_across_two_builds(
+    tmp_path: Path,
+) -> None:
+    import pikepdf
+
+    names = ("x.pdf", "good.pdf", "good2.pdf", "multi.pdf", "truncated.pdf")
+    builds: list[Path] = []
+    for label in ("first", "second"):
+        directory = tmp_path / label
+        directory.mkdir()
+        build_world_fixtures(directory)
+        builds.append(directory)
+
+    def digests(directory: Path) -> dict[str, tuple[str, int]]:
+        found = {}
+        for name in names:
+            raw = (directory / name).read_bytes()
+            found[name] = (hashlib.sha256(raw).hexdigest(), len(raw))
+        return found
+
+    first, second = (digests(d) for d in builds)
+    differing = [
+        f"{name}: {first[name][0]} ({first[name][1]} B) != {second[name][0]} ({second[name][1]} B)"
+        for name in names
+        if first[name] != second[name]
+    ]
+    assert differing == [], "\n".join(differing)
+
+    counts = []
+    for directory in builds:
+        with pikepdf.open(directory / "enc.pdf", password="secret") as opened:
+            counts.append(len(opened.pages))
+    assert counts[0] == counts[1]

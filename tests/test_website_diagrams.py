@@ -98,6 +98,12 @@ from test_import_boundaries import (  # noqa: E402  (path must be set up first)
 #: `test_website_contract`, which already assembles it correctly, rather
 #: than re-assembled a third time here.
 from test_website_contract import LEGACY_NEEDLE  # noqa: E402  (path must be set up first)
+from website_dist import (  # noqa: E402  (path must be set up first)
+    WEBSITE_STALE_REASON,
+    DistState,
+    dist_state,
+    stale_failure_message,
+)
 
 #: The bare (no-separator) fragment, assembled the same way, for the
 #: substring check `test_ac16_...` needs -- never written contiguously.
@@ -116,14 +122,19 @@ def _require_dist() -> None:
     `PDF_TOOLING_WEBSITE_BUILT`-set case FAILS -- a skip is never allowed
     to read as a pass in the one job whose purpose is to check the built
     site."""
-    if (DIST_ROOT / "index.html").is_file():
+    if not (DIST_ROOT / "index.html").is_file():
+        if os.environ.get("PDF_TOOLING_WEBSITE_BUILT"):
+            pytest.fail(
+                "PDF_TOOLING_WEBSITE_BUILT is set but website/dist/index.html does not exist -- "
+                "run `npm run build` in website/ first."
+            )
+        pytest.skip("website not built; run `make website`")
+    state, detail = dist_state(DIST_ROOT)
+    if state is DistState.FRESH:
         return
     if os.environ.get("PDF_TOOLING_WEBSITE_BUILT"):
-        pytest.fail(
-            "PDF_TOOLING_WEBSITE_BUILT is set but website/dist/index.html does not exist -- "
-            "run `npm run build` in website/ first."
-        )
-    pytest.skip("website not built; run `make website`")
+        pytest.fail(stale_failure_message(state, detail))
+    pytest.skip(WEBSITE_STALE_REASON)
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -989,9 +1000,9 @@ def test_ac22_the_changelog_carries_a_pdf96_entry_directly_below_the_anchor() ->
     anchor_line_end = text.index("\n", anchor_idx) + 1
     remainder = text[anchor_line_end:].lstrip("\n")
     first_line = remainder.splitlines()[0]
-    assert first_line.startswith("## [PDF-179] "), (
-        "the PDF-179 entry must be the first heading directly below the anchor line"
+    assert first_line.startswith("## [PDF-180] "), (
+        "the PDF-180 entry must be the first heading directly below the anchor line"
     )
-    assert re.match(r"^## \[PDF-179\] .+ — \d{4}-\d{2}-\d{2}$", first_line), (
+    assert re.match(r"^## \[PDF-180\] .+ — \d{4}-\d{2}-\d{2}$", first_line), (
         f"changelog heading does not match the required format: {first_line!r}"
     )

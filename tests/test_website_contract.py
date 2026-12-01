@@ -60,6 +60,13 @@ from typing import Final
 
 import pytest
 
+from website_dist import (
+    WEBSITE_STALE_REASON,
+    DistState,
+    dist_state,
+    stale_failure_message,
+)
+
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 WEBSITE_ROOT: Final[Path] = REPO_ROOT / "website"
 WEBSITE_SRC: Final[Path] = WEBSITE_ROOT / "src"
@@ -204,15 +211,20 @@ def _require_dist() -> None:
     make unverifiable-and-therefore-FAILING -- see the module docstring's
     three-way table.
     """
-    if website_is_built():
+    if not website_is_built():
+        if os.environ.get("PDF_TOOLING_WEBSITE_BUILT"):
+            pytest.fail(
+                "PDF_TOOLING_WEBSITE_BUILT is set but website/dist/index.html does not exist -- "
+                "the one job that exists to verify the built site must not be able to pass by "
+                "skipping the arms that verify it. Run `npm run build` in website/ first."
+            )
+        pytest.skip(WEBSITE_NOT_BUILT_REASON)
+    state, detail = dist_state(DIST_ROOT)
+    if state is DistState.FRESH:
         return
     if os.environ.get("PDF_TOOLING_WEBSITE_BUILT"):
-        pytest.fail(
-            "PDF_TOOLING_WEBSITE_BUILT is set but website/dist/index.html does not exist -- "
-            "the one job that exists to verify the built site must not be able to pass by "
-            "skipping the arms that verify it. Run `npm run build` in website/ first."
-        )
-    pytest.skip(WEBSITE_NOT_BUILT_REASON)
+        pytest.fail(stale_failure_message(state, detail))
+    pytest.skip(WEBSITE_STALE_REASON)
 
 
 # --------------------------------------------------------------------------- #
