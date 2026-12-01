@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-175] Move the census CPU budget into the serial timing tier — 2026-12-01
+
+- **Tests only; no product change.** The census CPU arm (PDF-82 AC13, 1.0 s, unchanged) is now a member of the serial timing tier: `make test` and `make cover` judge it alone after the parallel pass, never under this suite's own workers (`B-575`, `6c5bbd77a5`). Its docstring no longer claims that the minimum of the reps is contention-proof.
+- On a dev host shared with another pytest session, an over-budget reading is refused with a `parallel session:` skip; CI and a solo host still red. The host probe moved from the PDF-146 test into `tests/host_probe.py`, unchanged in behaviour.
+- `make verify` runs a requested serial-tier member with `-n 0`, so `make verify SPEC=PDF-82` runs the arm instead of reporting it not run.
+
 ## [PDF-177] Re-stamp Upgrading to 1.4 and give it an antirot arm — 2026-12-01
 
 - **Docs and tests only; no product change.** README `## Upgrading to 1.4` now says the changes shipped in `1.4.1` on 2026-10-31, and its provenance stamp is re-derived at `04872b4` on 2026-12-01 (`B-566`, `7e028fe786`). A sentence after the table says the row-1 "other dry runs print no such line" clause describes `1.4` and points at `## Upgrading to 1.5`.
