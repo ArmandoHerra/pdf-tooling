@@ -34,6 +34,7 @@ from hypothesis.configuration import set_hypothesis_home_dir
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 from corpus import Corpus, build_corpus
+from serial_tier import EMPTY_SERIAL_NOTE, serial_session_exit, worker_refusal
 
 pytest_plugins = ["samples_guard"]
 
@@ -470,6 +471,16 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     config = session.config
     if hasattr(config, "workerinput"):
         return
+    # PDF-172 G3: an empty serial session is green only when the caller narrowed it.
+    converted = serial_session_exit(
+        exitstatus,
+        str(config.option.markexpr or ""),
+        config.args_source == pytest.Config.ArgsSource.TESTPATHS,
+        str(config.option.keyword or ""),
+    )
+    if converted != exitstatus:
+        session.exitstatus = converted
+        print(f"\n{EMPTY_SERIAL_NOTE}")
     before: dict[str, str] | None = getattr(config, "_pdftooling_worktree_before", None)
     if before is None:
         return
@@ -610,7 +621,23 @@ def samples(tmp_path: Path) -> Samples:
 # --------------------------------------------------------------------------- #
 
 
+@pytest.fixture(autouse=True)
+def _serial_timing_never_on_a_worker(request: pytest.FixtureRequest) -> None:
+    """PDF-172 G1(b): the alarm if the worker-side deselection is ever bypassed."""
+    if request.node.get_closest_marker("serial_timing") is None:
+        return
+    refusal = worker_refusal(os.environ)
+    if refusal is not None:
+        pytest.fail(refusal, pytrace=False)
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if hasattr(config, "workerinput"):
+        # PDF-172 G1(a): a serial_timing item never executes on an xdist worker.
+        tiered = [item for item in items if item.get_closest_marker("serial_timing") is not None]
+        if tiered:
+            items[:] = [item for item in items if item not in tiered]
+            config.hook.pytest_deselected(items=tiered)
     samples_available = samples_root() is not None
     for item in items:
         requires_marker = item.get_closest_marker("requires")
