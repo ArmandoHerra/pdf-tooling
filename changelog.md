@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-185] Run the serial timing tier in its own CI serial-timing job — 2026-11-30
+
+- **CI and build only; no product change.** A new `serial-timing` CI job runs the serial timing tier (PDF-172) alone, on the same interpreter × runner matrix as `test`, and uploads each leg's serial junit. The `test`, `engines-present` and `without-engines` legs set `SERIAL_TIER_MODE=skip`, so the tier adds no wall time to them (`OR-107`). The job's `timeout-minutes` (28) is derived by the PDF-29 rule from the measured tier time.
+- The `test` and `without-engines` bounds are re-derived by the same rule over the same runs, 27 → 30 and 25 → 30 (`engines-present` stays 30). All three are the 30-minute cap applied as written (`OR-107`), with each effective margin stated in `ci.yml`.
+- Locally nothing changes: `make test`, `make cover`, `make ci` and the pre-land gate still run both steps. `make test SERIAL_TIER_MODE=only` runs just the tier; `skip` is refused off GitHub Actions.
+
 ## [PDF-172] Judge the PDF-146 solo budget alone in a serial timing tier — 2026-11-30
 
 - **Tests and build only; no product change.** A new serial timing tier (`serial_timing` marker, registry and contract in `tests/serial_tier.py`): `make test` and `make cover` run the `-n auto` pass, then the tier's members alone with `-n 0`, so a wall-clock budget is never judged under this suite's own workers. The PDF-146 async-unwind sweep is its first member (`B-571`, `d318e1838d`). Its 240 s and 580 s budgets are unchanged.

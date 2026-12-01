@@ -61,7 +61,7 @@ ENGINES_PACKAGES: Final[tuple[str, ...]] = (
     "libreoffice-writer",
 )
 TIMEOUT_SITE_COUNT: Final[int] = (
-    13  # the base value (GR-006): every `timeout-minutes:` line in ci.yml
+    14  # the base value (GR-006): every `timeout-minutes:` line in ci.yml
 )
 
 _BASIS_RE: Final[re.Pattern[str]] = re.compile(r"PDF-147 basis \((?P<job>[a-z-]+)\): (?P<kv>.+)")

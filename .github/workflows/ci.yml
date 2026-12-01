@@ -168,12 +168,10 @@ jobs:
 
   test:
     name: test
-    # PDF-29 bound: p95 524.0s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 26.2 min, rounded up; 120 matrix legs in the window. Derivation rule above `jobs:`.
-    timeout-minutes: 27
-    # This window's macOS legs ran on the earlier macOS runner; PDF-109 moved them
-    # to macos-15 and the bound is NOT re-derived there (owed: re-derive from 15
-    # green runs that include macos-15 legs). The value does not move.
+    # PDF-185 bound: p95 1469.0s over 15 green runs (41268103726..46368526281, 2026-11-01..2026-11-30; 120 matrix legs, macos-15 included);
+    # 3x p95 = 73.5 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.23x. Derivation rule above `jobs:`; run set PDF-185 D3 (X-1409).
+    # PDF-185 basis (test): n=120 p95_s=1469.0 runs=41268103726..46368526281 cap=30 floor=5
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -187,6 +185,8 @@ jobs:
         # macOS runner fell back to an sdist build that fails (run 37235305338).
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
+    env:
+      SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
     steps:
       # PDF-34 D5 (X-473 measured: delta ~=0-1s on both ubuntu-latest and
       # macos-14 -- seconds against PDF-29's 331.25s `make ci` budget, and a
@@ -214,10 +214,13 @@ jobs:
 
   engines-present:
     name: engines-present
-    # PDF-29 bound: p95 713.0s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 35.7 min, CAPPED at 30 -- the cap binds, not the 3x rule. Derivation rule above `jobs:`.
+    # PDF-185 bound: p95 1755.0s over 15 green runs (41268103726..46368526281, 2026-11-01..2026-11-30);
+    # 3x p95 = 87.8 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.03x. Derivation rule above `jobs:`; run set PDF-185 D3 (X-1409).
+    # PDF-185 basis (engines-present): n=15 p95_s=1755.0 runs=41268103726..46368526281 cap=30 floor=5
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    env:
+      SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
     steps:
       # fetch-depth: 0 is load-bearing here, not cosmetic -- and for a reason
       # distinct from secret-scan's below. This job runs the WHOLE suite, and the
@@ -307,10 +310,13 @@ jobs:
 
   without-engines:
     name: without-engines
-    # PDF-29 bound: p95 495.3s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 24.8 min, rounded up. Derivation rule above `jobs:`.
-    timeout-minutes: 25
+    # PDF-185 bound: p95 1226.0s over 15 green runs (41268103726..46368526281, 2026-11-01..2026-11-30);
+    # 3x p95 = 61.3 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.47x. Derivation rule above `jobs:`; run set PDF-185 D3 (X-1409).
+    # PDF-185 basis (without-engines): n=15 p95_s=1226.0 runs=41268103726..46368526281 cap=30 floor=5
+    timeout-minutes: 30
     runs-on: ubuntu-latest
+    env:
+      SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
     steps:
       # fetch-depth: 0 is load-bearing here for the IDENTICAL reason it is on
       # engines-present above: this job runs the whole suite too, so the same two
@@ -345,6 +351,45 @@ jobs:
       # introduces the markers, and it SAYS SO rather than implying coverage.
       - name: Assert engine-gated SKIP visibility
         run: uv run python scripts/assert_skips.py junit-without-engines.xml
+
+  serial-timing:
+    name: serial-timing
+    # PDF-185: OR-107's shard. PDF-172's serial timing tier runs HERE, alone, on its own runner, on
+    # the same interpreter x runner matrix and setup as `test`; the three suite jobs set
+    # SERIAL_TIER_MODE=skip so the tier adds nothing to their legs. Locally `make test` still runs both.
+    # PDF-185 bound: p95 555.6s over 15 green runs (41268103726..46368526281; 120 `test` legs' setup+teardown p95 23.0s, plus the tier's 532.6s);
+    # 3x p95 = 27.8 min, rounded up. Derivation rule above `jobs:`; operand rule in PDF-185 D3. PDF-182 stage B re-derives from this job's own runs.
+    # PDF-185 basis (serial-timing): n=120 setup_p95_s=23.0 tier_s=532.6 runs=41268103726..46368526281 cap=30 floor=5
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    env:
+      SERIAL_TIER_MODE: only
+      PYTEST_ADDOPTS: "-o junit_logging=system-out"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --locked
+      - name: Run the serial timing tier alone
+        run: make test PYTEST_ARGS="--junitxml=junit-serial-timing.xml"
+      - name: Upload the serial junit
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: serial-timing-${{ matrix.python-version }}-${{ matrix.os }}
+          path: junit-serial-timing.serial.xml
+          if-no-files-found: error
+          retention-days: 90
 
   sast:
     name: sast
