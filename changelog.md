@@ -20,6 +20,13 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-183] Carry the input's trailer /ID through the page-rebuild verbs — 2026-12-02
+
+- `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp` and `ocr` now write a trailer `/ID`: the first element is the input's (for `merge`, the first input's), the second is regenerated from the output's content, per ISO 32000-2 §14.4 (`9a41fb48db`, `B-477`). An input without an `/ID` gets a newly minted pair.
+- `compress --images` keeps the input's first `/ID` element instead of replacing it. On an input without a usable `/ID`, `compress --images` now writes a first element derived from the output's content (the same input gives the same value) instead of a time-seeded one from qpdf; the second element is still qpdf's.
+- Output bytes change for these verbs; keys, messages, exit codes and `schema_version` do not. Encrypted inputs are still written unencrypted, so the carried identifier binds no key.
+- Website: the hero panel's `merge --dry-run` transcript shows new `bytes before` figures for `jul.pdf`, `aug.pdf` and `sep.pdf`, because `merge` outputs now carry a trailer `/ID`; the figures are re-derived from the product by the PDF-95 guard.
+
 ## [PDF-181] Make watermark and stamp --dry-run predict the blank-page warning — 2026-12-01
 
 - `watermark --dry-run` and `stamp --dry-run` now publish the same `blank page(s) with no content stream: [...]` entry in `warnings`, and print the same `warning:` line, as the real run when a selected page has no content stream (`de013d857a`, `B-413`, operator ruling `OR-87`). The page set honours `--pages`, and the entry comes first, in the real run's order.

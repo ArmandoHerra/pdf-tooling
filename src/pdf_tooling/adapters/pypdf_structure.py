@@ -659,6 +659,37 @@ def _drop_unreachable(writer: Any) -> None:
             objects[index] = None
 
 
+def _donor_id_array(reader: Any) -> Any:
+    """PDF-183: the donor's trailer /ID[0] as a FRESH direct [id0 id0] array,
+    or None when the donor has no usable /ID (absent, not an array of >= 2
+    strings, ID[0] non-empty). Resolves an indirect array; never clones the source object, so
+    no unreferenced copy can be written (contrast B-466's clone path)."""
+    from pypdf.generic import ArrayObject, ByteStringObject, TextStringObject
+
+    raw = reader.trailer.get("/ID")
+    resolved = None if raw is None else raw.get_object()
+    if not isinstance(resolved, ArrayObject) or len(resolved) < 2:
+        return None
+    elements = [element.get_object() for element in resolved[:2]]
+    first = elements[0]
+    if not all(isinstance(element, ByteStringObject | TextStringObject) for element in elements):
+        return None
+    if isinstance(first, TextStringObject):
+        id0 = first.get_original_bytes()
+    else:
+        id0 = bytes(first)
+    if not id0:
+        return None  # a zero-length ID[0] is unusable: mint, like every other malformed shape
+    return ArrayObject([ByteStringObject(id0), ByteStringObject(id0)])
+
+
+def _finish_identifiers(writer: Any) -> None:
+    """PDF-183 (ISO 32000-2 section 14.4): keep ID[0], set ID[1] to pypdf's content
+    checksum (`PdfWriter.generate_file_identifiers`, deterministic). With no
+    carried ID it mints ID[0] == ID[1], a file first written."""
+    writer.generate_file_identifiers()
+
+
 class PypdfStructureAdapter:
     """The pypdf-backed ``StructureEngine``."""
 
@@ -891,6 +922,9 @@ class PypdfStructureAdapter:
                     )
             writer = PdfWriter()
             writer.append(reader)
+            carried_id = _donor_id_array(reader)
+            if carried_id is not None:
+                writer._ID = carried_id  # noqa: SLF001 -- PDF-183: ID[0] survives the pass
             page_list = list(writer.pages)
         except PdfReadError as error:
             raise FailureError(f"could not read PDF: {error}") from error
@@ -934,6 +968,7 @@ class PypdfStructureAdapter:
                 transformed += 1
 
         out_buffer = io.BytesIO()
+        _finish_identifiers(writer)
         writer.write(out_buffer)
         return ImagePassOutcome(
             output=out_buffer.getvalue(), images_transformed=transformed, images_skipped=skipped
@@ -1475,7 +1510,12 @@ class PypdfStructureWriter:
     def write(self, stream: IO[bytes]) -> None:
         if self._carry_metadata and self._donor is not None:
             self._carry_donor_metadata(self._donor)
+            carried_id = _donor_id_array(self._donor._open_reader)
+            if carried_id is not None:
+                self._writer._ID = carried_id  # noqa: SLF001 -- PDF-183: ID[0] carried
         _drop_unreachable(self._writer)
+        if self._carry_metadata and self._donor is not None:
+            _finish_identifiers(self._writer)
         self._writer.write(stream)
 
     def _carry_donor_metadata(self, donor: PypdfOpenDocument) -> None:
