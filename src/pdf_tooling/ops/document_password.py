@@ -272,11 +272,14 @@ class DryOpenProbe:
     page count. ``composite=True`` -> ``require_composite()`` (watermark, stamp
     primary); ``False`` -> ``require_structure()`` (stamp --from). After a
     successful call ``page_count`` holds the document's page count (``None``
-    before)."""
+    before). PDF-181: for ``composite=True`` the same open also records
+    ``blank_pages``, the pages without a content stream (``None`` before, and
+    always ``None`` for ``composite=False``)."""
 
     def __init__(self, *, composite: bool) -> None:
         self._composite = composite
         self.page_count: int | None = None
+        self.blank_pages: tuple[int, ...] | None = None
 
     def __call__(self, data: bytes, source: Path) -> object:
         from pdf_tooling.ports.structure import require_composite, require_structure
@@ -284,6 +287,8 @@ class DryOpenProbe:
         engine = require_composite() if self._composite else require_structure()
         with engine.open_document(source, password=None) as document:
             self.page_count = document.page_count
+            if self._composite:
+                self.blank_pages = document.pages_without_content_stream()
         return None
 
 
