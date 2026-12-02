@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-181] Make watermark and stamp --dry-run predict the blank-page warning — 2026-12-01
+
+- `watermark --dry-run` and `stamp --dry-run` now publish the same `blank page(s) with no content stream: [...]` entry in `warnings`, and print the same `warning:` line, as the real run when a selected page has no content stream (`de013d857a`, `B-413`, operator ruling `OR-87`). The page set honours `--pages`, and the entry comes first, in the real run's order.
+- The prediction reads the page tree the preview already opens: no second open, no password read, nothing written. An encrypted input given a password is not opened by a preview, so its preview still omits this line.
+- Every real run, exit codes, keys and `schema_version` are unchanged.
+
 ## [PDF-180] Test-hygiene batch 2: stale website dist detection and a deterministic good.pdf — 2026-12-01
 
 - **Tests and the `make website` recipe only; no product change.** The website dist-tier arms now run only on a `dist` whose build stamp matches the current `website/` inputs and its own content; a stale or unstamped `dist` skips with a `make website` rebuild reason (`website-not-built` class), and fails under `make website` (`B-583`). `make website` now also gates `tests/test_website_diagrams.py`.

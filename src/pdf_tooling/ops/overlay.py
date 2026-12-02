@@ -260,11 +260,16 @@ def _dry_run_result(
             source, password=password, verb=verb, engine_probe=engine_probe
         )
         source_count = getattr(engine_probe, "page_count", None)
+        selected: list[int] = []
         if refusal is None and source_count is not None:
-            _select_pages(source, pages_spec, source_count, verb=verb)
+            selected = _select_pages(source, pages_spec, source_count, verb=verb)
     if refusal is None:
         # PDF-170 (OR-87): the row is OK, so the real run reaches its writer.
         predict_degraded_destinations([target], policy=policy, kind="pdf")
+        # PDF-181 (OR-87): the real run's own warning, from the probe's one open.
+        probed_blank = getattr(engine_probe, "blank_pages", None)
+        if probed_blank is not None:
+            warnings = _blank_warning(tuple(sorted(set(selected) & set(probed_blank)))) + warnings
     detail = plan.detail()
     if refusal is not None and plan.refusal is None:
         detail = {**detail, "would_exit": refusal.exit_code, "planned_refusal": "AuthError"}

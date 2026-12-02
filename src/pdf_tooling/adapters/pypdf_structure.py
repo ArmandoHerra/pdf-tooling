@@ -1386,6 +1386,27 @@ class PypdfOpenDocument:
     def page_count(self) -> int:
         return len(self._open_reader.pages)
 
+    def pages_without_content_stream(self) -> tuple[int, ...]:
+        """PDF-181: pypdf's own ``get_contents() is None`` condition (``/Contents``
+        absent or null), without constructing a ``ContentStream`` -- so a non-stream
+        ``/Contents`` yields no page here instead of raising.
+
+        A ``/Contents`` whose reference chain pypdf cannot resolve (an indirect
+        object whose body is itself a reference to null) raises ``AttributeError``
+        inside pypdf's object cache. That page is NOT reported blank: the real run's
+        own behaviour on it is a separate defect, and the preview must stay what it
+        was before this method existed."""
+        from pypdf.generic import is_null_or_none
+
+        blank: list[int] = []
+        for number, page in enumerate(self._open_reader.pages, start=1):
+            try:
+                if "/Contents" not in page or is_null_or_none(page["/Contents"]):
+                    blank.append(number)
+            except AttributeError:
+                continue
+        return tuple(blank)
+
     def top_level_outline(self) -> tuple[tuple[str, int], ...]:
         """1-based ``(title, destination page)`` pairs, top-level only.
 
