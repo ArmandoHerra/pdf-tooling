@@ -1,661 +1,118 @@
 ---
-# PDF-02. The two machine-checked halves of claim G2 (PLAN §2) live here:
-# `license-gate` (no AGPL/GPL/LGPL in the distributed closure) and the
-# forbidden-name AST walk inside `test` (nothing reachable via subprocess
-# either). A red in either is a product-claim failure, not a chore.
+# PDF-184 measurement workflow. THROWAWAY BRANCH `pdf-184-measure` ONLY: this file
+# REPLACES ci.yml on that branch and never lands on main (PDF-184 AC11).
 #
-# Every third-party action is SHA-pinned to a 40-hex commit with a trailing
-# `# vX.Y.Z` comment — the shape of mediakit's deploy-website.yml. Dependabot
-# updates the SHA and the comment together, which is why the comment is part of
-# the convention rather than decoration.
+# Rule pre-registered before any reading (X-476): the PDF-184 spec, sha256
+# b675397faddec3d75136720eda273820f9eb9beaaeefc951605e7d632090dde6 (RULE_SHA, decision section 7,
+# PM ruling X-1386). Governing arms S and F1; F2 is characterization.
+#
+# Dispatch only: `gh workflow run ci.yml --ref pdf-184-measure [-f mode=measure|plant|confirm]`,
+# serially, each run watched to completion (PDF-34 F4). Nothing here pushes, tags, deploys,
+# calls `gh` or uses a token beyond the default read-only checkout and artifact upload.
 name: CI
 
 "on":
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  # release.yml calls this whole workflow as its gate, which makes PLAN §11's
-  # "the release job is gated behind the full ci.yml job set" literally true
-  # rather than approximately so.
-  #
-  # PDF-117 / X-1003: the one input below is how an ADVISORY job (today only
-  # `startup-latency`) is kept out of that gate. Default TRUE means "skip", and
-  # push, pull_request, schedule and workflow_dispatch carry no such input at
-  # all (null), so there the advisory job runs. The polarity is load-bearing:
-  # GitHub coerces null and false both to 0, so an input named the other way
-  # round (`run_advisory_jobs`, tested `!= false`) would evaluate false on a
-  # push and the job would silently NEVER run. tests/test_gate_parity.py pins it.
-  workflow_call:
     inputs:
-      skip_advisory_jobs:
-        description: "Skip advisory (non-required) jobs when ci.yml is a gate (X-1003)"
-        type: boolean
-        default: true
-  # PDF-34 D8 Tier 1 / AC17: a cadence that fires with time, not only with a
-  # commit -- an action deprecation, a `git` behaviour change, a base-image
-  # bump. Weekly, Sunday 06:00 UTC. This is workflow-level (GitHub has no
-  # per-job schedule), so a scheduled run exercises the full job set, not
-  # only `docs-gate`; that is a wider net than the criterion requires, not a
-  # narrower one. X-474's bounded 90-minute `*/5 * * * *` observation window
-  # (pushed 2026-09-04T20:51:22Z, capped 2026-09-04T22:21:22Z) produced ZERO
-  # observed `event: schedule` runs -- AC17 is PARTIAL, not LANDED (see this
-  # commit's changelog entry). This reset to weekly is unconditional and does
-  # not depend on that outcome: the cron is never left tightened.
-  schedule:
-    - cron: "0 6 * * 0"
+      mode:
+        description: "measure = four measure + four suite jobs; plant = plant + suite at C; confirm = suite at C"
+        type: choice
+        options: [measure, plant, confirm]
+        default: measure
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Redundant PR runs are cancelled. A `main` push run is NEVER cancelled: that
-  # run is the wave gate for the cycle and something is waiting on it.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: pdf184-measure-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
-  # Every uv invocation asserts the lockfile is current — including the ones
-  # `make` reaches indirectly via `uv run`, which would otherwise be free to
-  # re-resolve and quietly defeat the `uv sync --locked` discipline.
-  # NOTE: UV_LOCKED, not UV_FROZEN. UV_FROZEN is mutually exclusive with the
-  # `--locked` flag these steps pass ("the argument `--locked` cannot be used
-  # with UV_FROZEN"), so setting it here would fail every sync step.
-  # scripts/licenses.py strips both from its own subprocess env and states its
-  # lockfile discipline explicitly (see its _clean_env docstring).
+  # Same discipline as the real ci.yml: every uv invocation asserts the lockfile is current.
   UV_LOCKED: "1"
-  # Pinned so a gitleaks release cannot change what this gate means overnight.
-  GITLEAKS_VERSION: "8.30.1"
-  # PDF-45 (audit PDFCI-003). ...and pinned by CONTENT, because a version pin
-  # does NOT bind a mutable release asset: the tag, the URL and
-  # GITLEAKS_VERSION above can all stay fixed while the bytes behind them
-  # change, which is exactly the thing the line above claims to prevent.
-  #
-  # PROVENANCE: transcribed from gitleaks' own published release checksums,
-  # asset `gitleaks_8.30.1_checksums.txt` of release v8.30.1, read 2026-09-06
-  # from github.com/gitleaks/gitleaks/releases/download/v8.30.1/ -- the
-  # `gitleaks_8.30.1_linux_x64.tar.gz` row, which is the asset the step below
-  # builds its URL for.
-  #
-  # NEVER regenerate this by hashing the tarball the workflow just downloaded:
-  # an expected value derived from the artefact it checks is a tautology and
-  # the control can never fail. The checksums file is deliberately NOT fetched
-  # at run time either -- verifying a download against a checksums file served
-  # by the same release verifies nothing, because one compromise serves both.
-  # A bump must move GITLEAKS_VERSION and this value TOGETHER.
-  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  # SERIAL_TIER_MODE is deliberately NOT set anywhere in this file (PM ruling X-1455..1457):
+  # the Makefile default `both` runs the parallel pass and then the serial step, so
+  # junit-measure.serial.xml (the arm's in-situ observable) is always produced.
 
-# PDF-29 -- `timeout-minutes` on EVERY job, derived rather than picked.
-#
-# WHY IT MATTERS MOST ON `main`. `concurrency.cancel-in-progress` above is
-# FALSE for `main` pushes by design: that run is the wave gate and something is
-# waiting on it. A `main`-push run therefore has no other bound at all --
-# nothing cancels it, and without `timeout-minutes` GitHub's 360-MINUTE default
-# is the only ceiling. One leg of run 99353776694 hung for 20+ minutes against
-# 4-6 minute siblings; a job with no bound produces NO NUMBER when it hangs, it
-# just stalls. An unbounded measurement is not a measurement.
-#
-# THE DERIVATION, applied identically to all ten jobs. For each job take the
-# p95 wall-clock over the last 15 GREEN `ci.yml` runs (33609241110 ..
-# 33724105752, 2026-09-02..2026-09-03) and set the bound to >= 3x that p95,
-# rounded up, CAPPED at 30. Collected with:
-#
-#   gh run list --workflow=ci.yml --status success --limit 15 \
-#       --json databaseId --jq '.[].databaseId'
-#   gh api repos/ArmandoHerra/pdf-tooling/actions/runs/<id>/jobs?per_page=100 \
-#       --jq '.jobs[] | [.name, .conclusion, .started_at, .completed_at] | @tsv'
-#
-# TWO PLACES THE RULE IS OVERRIDDEN, both deliberate and both stated in the
-# job's own comment rather than left for a reader to infer:
-#
-#   * A 5-MINUTE FLOOR for the seven short jobs. Their p95 is 10-20 s and is
-#     dominated by runner provisioning, not by work, so a literal 3x (45-60 s)
-#     would go red on setup jitter rather than on a hang -- a control that goes
-#     red without a defect costs more than one that stays green. 5 min is
-#     >= 15x every observed p95 in that class and still 72x tighter than the
-#     360-minute default this replaces.
-#   * THE 30 CAP BINDS on `engines-present` (3x p95 = 35.7 min). The cap wins;
-#     the bound is 2.5x p95 there, which is stated rather than smoothed over.
-#
-# The `test` job is a 4 x 2 matrix; `timeout-minutes` on the job applies to
-# EACH leg, and the p95 above is over all 120 legs in the window.
-#
-# These bounds are NOT a guess dressed as a number, and the way you can tell is
-# that the bound has been OBSERVED FIRING: PDF-29 pushed a throwaway branch
-# with one job at `timeout-minutes: 1` running `sleep 120`, recorded the run id
-# and GitHub's own annotation in its Implementation Log, and deleted the
-# branch. A timeout that has never fired is one more control that cannot fail.
-#
-# If you change a value here, change its derivation comment in the same commit
-# -- a derivation that outlives what it derived is worse than none.
 jobs:
-  lint:
-    name: lint
-    # PDF-29 bound: p95 14.0s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 0.7 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
+  measure:
+    name: measure (${{ matrix.python-version }})
+    if: inputs.mode == 'measure'
+    # Estimate (assumption, not a reading): ~6 subprocess launches per trial; 40 + 40 + 20 trials plus
+    # warm-up, three censuses, two venv syncs for the foreign copies and suite settling. ~15-20 min
+    # expected, 75 gives ~4x for loaded launches and re-takes.
+    timeout-minutes: 75
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      - run: uv sync --locked
-      # A red here is formatting or a lint rule, and the remedy differs:
-      # `make fmt` rewrites the tree; a lint finding must be fixed or explicitly
-      # justified with a scoped noqa. This target never degrades to a weaker
-      # substitute and never exits 0 when the tool is absent (the MHC-51 lesson).
-      - run: make fmt-check
-      - run: make lint
-
-  typecheck:
-    name: typecheck
-    # PDF-29 bound: p95 16.3s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 0.8 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      - run: uv sync --locked
-      - run: make typecheck
-
-  test:
-    name: test
-    # PDF-185 bound: p95 1469.0s over 15 green runs (41268103726..46368526281, 2026-11-01..2026-11-30; 120 matrix legs, macos-15 included);
-    # 3x p95 = 73.5 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.23x. Derivation rule above `jobs:`; run set PDF-185 D3 (X-1409).
-    # PDF-185 basis (test): n=120 p95_s=1469.0 runs=41268103726..46368526281 cap=30 floor=5
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # PLAN §9.1 C-02's matrix. macos-13 is deliberately ABSENT: GitHub's
-        # macos-13 pool is being wound down and its jobs sit in "queued"
-        # indefinitely, holding the whole run open so it never reaches a
-        # terminal state. Do not add it back without checking pool health.
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
-        # macos-15 (arm64) is the supported macOS floor (OR-27, PDF-109): pikepdf
-        # >= 10.14.0 publishes macOS wheels only as macosx_15_0_arm64, so the older
-        # macOS runner fell back to an sdist build that fails (run 37235305338).
-        os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
-    env:
-      SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
-    steps:
-      # PDF-34 D5 (X-473 measured: delta ~=0-1s on both ubuntu-latest and
-      # macos-14 -- seconds against PDF-29's 331.25s `make ci` budget, and a
-      # DIFFERENT budget besides: this is CI wall clock, not the local gate).
-      # (Measured on the matrix's earlier macOS runner; not re-measured on macos-15.)
-      # fetch-depth: 0 closes 833321e40b literally here: the ten history-depth
-      # arms and both `036fd0a353` changelog-debt arms now RUN on the job that
-      # matters most instead of skipping silently against a shallow checkout.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: ${{ matrix.python-version }}
-      # Engines are deliberately NOT installed here; the two engine
-      # configurations are the engines-present / without-engines jobs below.
-      - run: uv sync --locked
-      # This is where tests/test_license_policy.py runs — the forbidden-name AST
-      # walk. A red naming `gs`/`fitz`/`pdftotext` is a PLAN §7.2 violation
-      # (a shell-out or import of a GPL/AGPL tool), NOT a flaky test. The remedy
-      # is to remove the call, never to relax the walk.
-      - run: make test
-
-  engines-present:
-    name: engines-present
-    # PDF-185 bound: p95 1755.0s over 15 green runs (41268103726..46368526281, 2026-11-01..2026-11-30);
-    # 3x p95 = 87.8 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.03x. Derivation rule above `jobs:`; run set PDF-185 D3 (X-1409).
-    # PDF-185 basis (engines-present): n=15 p95_s=1755.0 runs=41268103726..46368526281 cap=30 floor=5
-    timeout-minutes: 30
-    runs-on: ubuntu-latest
-    env:
-      SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
-    steps:
-      # fetch-depth: 0 is load-bearing here, not cosmetic -- and for a reason
-      # distinct from secret-scan's below. This job runs the WHOLE suite, and the
-      # suite carries commit-anchored provenance arms that resolve a sha with
-      # `git cat-file -e`: `_meta.generated_at_commit` in the envelope register
-      # (tests/test_envelope_contract.py) and `BASELINES_MEASURED_AT` in the
-      # secret-leak sweeps (tests/test_secret_leak_sweeps.py). Against the default
-      # depth-1 checkout those objects are simply ABSENT, so both arms go red on
-      # the CHECKOUT rather than on a defect -- observed, both of them, in run
-      # 35295764623.
-      #
-      # The remedy belongs HERE and never in the assertion. Those arms are written
-      # unconditionally on purpose (PDF-69): a shallow-clone disjunct would be true
-      # for every input, and so a second unfailable arm beside the repair. PDF-69
-      # checked that the job running its module sets `fetch-depth: 0` and was right
-      # about `test`; the premise was merely INCOMPLETE, because this job and
-      # `without-engines` run that module too.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      # PDF-147 (B-469, ae19c17972): the NETWORK half of this step is bounded per
-      # attempt and retried, so a slow mirror can no longer spend the suite's
-      # 30-minute budget (X-1110: that budget is never widened). Derived, not
-      # picked (X-476); tests/test_ci_fetch_bounds.py recomputes every env value
-      # below from the basis line and reds on any drift between them.
-      #   PDF-147 basis (engines-present): update_p95_s=11.9 download_p95_s=18.1 install_max_s=53.1 pre_max_s=42 post_max_s=1340
-      #   window: 336 completed installs / 288 green jobs, 2026-08-29..2026-10-26, ci.yml + release.yml gate
-      #   rule: attempt_s = ceil10(3 x p95); budget_s = floor(job_s - pre_max_s - install_max_s - post_max_s);
-      #         attempts = floor(budget_s / (update_attempt_s + download_attempt_s))
-      # The dpkg half (`--no-download`) touches no network and is bounded by the job.
-      - name: Install engines
-        env:
-          ENGINES_UPDATE_ATTEMPT_S: "40"
-          ENGINES_DOWNLOAD_ATTEMPT_S: "60"
-          ENGINES_FETCH_ATTEMPTS: "3"
-        run: |
-          set -euo pipefail
-          pkgs=(tesseract-ocr tesseract-ocr-eng libreoffice-writer)
-          fetch() {
-            sudo timeout -s KILL "${ENGINES_UPDATE_ATTEMPT_S}" apt-get update &&
-              sudo timeout -s KILL "${ENGINES_DOWNLOAD_ATTEMPT_S}" apt-get install -y --download-only "${pkgs[@]}"
-          }
-          attempt=1
-          until fetch; do
-            rc=$?
-            if [ "${attempt}" -ge "${ENGINES_FETCH_ATTEMPTS}" ]; then
-              echo "::error title=Install engines::apt fetch failed on attempt ${attempt}/${ENGINES_FETCH_ATTEMPTS} (rc ${rc}); no attempt left inside the job budget (PDF-147)"
-              exit 1
-            fi
-            echo "::warning title=Install engines::apt fetch attempt ${attempt}/${ENGINES_FETCH_ATTEMPTS} failed (rc ${rc}); retrying (PDF-147)"
-            attempt=$((attempt + 1))
-          done
-          sudo apt-get install -y --no-download "${pkgs[@]}"
-      # PDF-15's engineer extends the apt list above if convert fixtures need
-      # libreoffice-calc / -impress.
-      - name: Verify engines present
-        run: |
-          tesseract --version
-          soffice --version
-      - run: uv sync --locked
-      # PDF-06 fix-forward: the 85% floor is enforced HERE, and only here —
-      # this is the one job where every verb's engine-backed path is actually
-      # reachable, so Design §6's "adapters/ get a lower bar where an engine
-      # is absent" is expressed by running the gate in exactly this
-      # configuration rather than by omitting any file. `COVERAGE_FILE` is
-      # pinned absolute for the same reason `make cover` pins it locally:
-      # several tests spawn the CLI with `cwd` inside a temp directory, and an
-      # unpinned relative data file would let a subprocess-measured `.coverage.*`
-      # land somewhere a purity snapshot could see it.
-      # PDF-28: was a direct `uv run pytest ...` invocation; now the SAME
-      # command `make cover` runs, so the coverage floor is defined once
-      # (Makefile:78) instead of twice (here and there) -- see
-      # .github/gate-parity.toml's engines-present/cover entry.
-      - name: Run suite with engines installed
-        env:
-          COVERAGE_FILE: ${{ github.workspace }}/.coverage
-        run: make cover PYTEST_ARGS="--junitxml=junit-engines-present.xml"
-      # With engines installed, an engine-gated SKIP means a test that should
-      # have exercised a real engine silently did not — a false green.
-      - name: Assert no engine-gated skips
-        run: uv run python scripts/assert_skips.py junit-engines-present.xml --expect-zero
-
-  without-engines:
-    name: without-engines
-    # PDF-185 bound: p95 1226.0s over 15 green runs (41268103726..46368526281, 2026-11-01..2026-11-30);
-    # 3x p95 = 61.3 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.47x. Derivation rule above `jobs:`; run set PDF-185 D3 (X-1409).
-    # PDF-185 basis (without-engines): n=15 p95_s=1226.0 runs=41268103726..46368526281 cap=30 floor=5
-    timeout-minutes: 30
-    runs-on: ubuntu-latest
-    env:
-      SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
-    steps:
-      # fetch-depth: 0 is load-bearing here for the IDENTICAL reason it is on
-      # engines-present above: this job runs the whole suite too, so the same two
-      # commit-anchored provenance arms resolve a sha here, and a depth-1 checkout
-      # reds them on the clone rather than on a defect (run 35295764623 again).
-      # Fix the checkout, never the assertion.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      # This job's ENTIRE POINT is engine absence. If a runner image ever starts
-      # shipping tesseract or libreoffice, that is a real finding to report, not
-      # something to relax — the engines-absent configuration would have stopped
-      # being tested at all.
-      - name: Verify engines are absent
-        run: |
-          if command -v tesseract >/dev/null 2>&1 || command -v soffice >/dev/null 2>&1; then
-            echo "engines unexpectedly present — this job's whole point is ABSENCE" >&2
-            exit 1
-          fi
-      - run: uv sync --locked
-      # PDF-28: was a direct `uv run pytest ...` invocation; now the SAME
-      # command `make test` runs -- see .github/gate-parity.toml's
-      # without-engines entries.
-      - name: Run suite without engines
-        run: make test PYTEST_ARGS="--junitxml=junit-without-engines.xml"
-      # Prints "engine-gated skips: N". Vacuous by construction until PDF-06
-      # introduces the markers, and it SAYS SO rather than implying coverage.
-      - name: Assert engine-gated SKIP visibility
-        run: uv run python scripts/assert_skips.py junit-without-engines.xml
-
-  serial-timing:
-    name: serial-timing
-    # PDF-185: OR-107's shard. PDF-172's serial timing tier runs HERE, alone, on its own runner, on
-    # the same interpreter x runner matrix and setup as `test`; the three suite jobs set
-    # SERIAL_TIER_MODE=skip so the tier adds nothing to their legs. Locally `make test` still runs both.
-    # PDF-185 bound: p95 555.6s over 15 green runs (41268103726..46368526281; 120 `test` legs' setup+teardown p95 23.0s, plus the tier's 532.6s);
-    # 3x p95 = 27.8 min, rounded up. Derivation rule above `jobs:`; operand rule in PDF-185 D3. PDF-182 stage B re-derives from this job's own runs.
-    # PDF-185 basis (serial-timing): n=120 setup_p95_s=23.0 tier_s=532.6 runs=41268103726..46368526281 cap=30 floor=5
-    timeout-minutes: 28
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
-        os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
-    env:
-      SERIAL_TIER_MODE: only
-      PYTEST_ADDOPTS: "-o junit_logging=system-out"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
+          version: "0.13.5"
           enable-cache: true
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
-      - name: Run the serial timing tier alone
-        run: make test PYTEST_ARGS="--junitxml=junit-serial-timing.xml"
-      - name: Upload the serial junit
+      - name: Output path
+        run: echo "PDF184_OUT=$RUNNER_TEMP/pdf184-${{ matrix.python-version }}-${{ github.run_id }}.jsonl" >> "$GITHUB_ENV"
+      - name: Preamble
+        run: uv run --no-sync python .pdf184-measure/measure.py preamble
+      - name: Floor census x3
+        run: uv run --no-sync python .pdf184-measure/measure.py census
+      - name: Warm-up
+        run: uv run --no-sync python .pdf184-measure/measure.py warmup
+      - name: Arm S
+        run: uv run --no-sync python .pdf184-measure/measure.py arm S
+      - name: Arm F1
+        run: uv run --no-sync python .pdf184-measure/measure.py arm F1
+      - name: Arm F2
+        run: uv run --no-sync python .pdf184-measure/measure.py arm F2
+      - name: Sanity
+        run: uv run --no-sync python .pdf184-measure/measure.py sanity
+      - name: Reap foreign suites
+        if: always()
+        run: uv run --no-sync python .pdf184-measure/measure.py reap
+      - name: Upload the measurement JSONL
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: serial-timing-${{ matrix.python-version }}-${{ matrix.os }}
-          path: junit-serial-timing.serial.xml
+          name: pdf184-${{ matrix.python-version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/pdf184-${{ matrix.python-version }}-${{ github.run_id }}.jsonl
           if-no-files-found: error
           retention-days: 90
 
-  sast:
-    name: sast
-    # PDF-29 bound: p95 17.3s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 0.9 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
+  suite:
+    name: suite (${{ matrix.python-version }})
+    # Every mode. Its own runner, no `needs:` on or from `measure`. Red by construction on this
+    # branch (D1.2): only the arm's testcase in junit-measure.serial.xml is read.
+    timeout-minutes: 45
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      - run: uv sync --locked
-      # THIS step is the gate. The report step below is artifact-only.
-      - run: make sast
-      - name: Bandit JSON report (artifact only)
-        if: always()
-        run: uv run bandit -r src/ -c pyproject.toml -f json -o bandit-report.json || true
-      - name: Upload bandit report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: bandit-report
-          path: bandit-report.json
-          if-no-files-found: ignore
-
-  vulncheck:
-    name: vulncheck
-    # PDF-29 bound: p95 19.7s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 1.0 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      - run: uv sync --locked
-      # A red here is a known CVE in ANY locked package: runtime, every extra
-      # ([html]/[all]) and every dependency group, whatever `uv sync` installed
-      # (PDF-122). Remedy: bump the dependency and re-lock. Q5 freezes the
-      # dependency SET, not its versions.
-      - run: make vulncheck
-
-  secret-scan:
-    name: secret-scan
-    # PDF-29 bound: p95 10.0s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 0.5 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
-    runs-on: ubuntu-latest
-    steps:
-      # fetch-depth: 0 is load-bearing here, not cosmetic: the default shallow
-      # checkout gives gitleaks a single commit to scan, silently downgrading
-      # the full-history gate to a one-commit gate that still reports success.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-      # PDF-147 (B-515, 27960d012b): the download is bounded per attempt and
-      # retried, so one transient GitHub release-asset 5xx or stall no longer reds
-      # the gate before the scan runs. Derived, not picked (X-476);
-      # tests/test_ci_fetch_bounds.py recomputes every env value below from the
-      # basis line and reds on any drift between them.
-      #   PDF-147 basis (secret-scan): fetch_p95_s=0.422 after_fetch_max_s=0.544 pre_max_s=9 post_max_s=8
-      #   window: 255 checksum-verified fetches / 340 green jobs, 2026-09-06..2026-10-26
-      #   rule: attempt_s = ceil10(3 x p95); budget_s = floor(job_s - pre_max_s - after_fetch_max_s - post_max_s);
-      #         retries = max R with (R + 1) x attempt_s + (2^R - 1) <= budget_s  (2^R - 1 is curl's own backoff)
-      # The SHA-256 check below is unchanged, so a retry can only ever end in the
-      # pinned bytes or in a red.
-      - name: Install pinned gitleaks
-        env:
-          GITLEAKS_FETCH_ATTEMPT_S: "10"
-          GITLEAKS_FETCH_RETRIES: "7"
-          GITLEAKS_FETCH_BUDGET_S: "282"
-        run: |
-          set -euo pipefail
-          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -fsSL --retry "${GITLEAKS_FETCH_RETRIES}" --max-time "${GITLEAKS_FETCH_ATTEMPT_S}" --retry-max-time "${GITLEAKS_FETCH_BUDGET_S}" "$url" -o /tmp/gitleaks.tar.gz
-          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
-          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
-          gitleaks version
-      # The SAME command the developer runs locally (PLAN §8.1 "same as CI").
-      # `make secret-scan` hard-fails with an install hint when gitleaks is
-      # missing; it never exits 0 without having scanned.
-      - run: make secret-scan
-      - name: Gitleaks JSON report (artifact only)
-        if: always()
-        run: gitleaks detect --no-banner --report-path gitleaks-report.json --exit-code 0 || true
-      - name: Upload gitleaks report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: gitleaks-report
-          path: gitleaks-report.json
-          if-no-files-found: ignore
-
-  docs-gate:
-    name: docs-gate
-    # "green runs" below counts the docs-gate JOB's own conclusion, on throwaway
-    # measurement branch pdf34-p95-measure; the surrounding RUN is red there by
-    # construction, on the pre-derivation `test` job (X-473). This is the same
-    # throwaway-branch shape this file's header records PDF-29 using.
-    # PDF-34 bound: p95 20.0s over 5 green runs (33913473653..33913621276, 2026-09-04);
-    # 3x p95 = 1.0 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
-    # PDF-34 D4/D8 Tier 1. The first job in the repository's history to run
-    # arms 1 and 2 anywhere but a maintainer's laptop.
-    runs-on: ubuntu-latest
-    steps:
-      # fetch-depth: 0 is load-bearing here, for the identical reason it is on
-      # secret-scan above: a shallow checkout makes require_full_history()
-      # skip arm 3's ten history-depth checks (833321e40b) and both of the
-      # changelog-debt arms this target exists to run (036fd0a353) -- this is
-      # the first job in the repository's history to run those arms anywhere
-      # but a maintainer's own full clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
+          version: "0.13.5"
           enable-cache: true
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
-      # The PLANNING arms (counted, derived, in the Makefile's docs-gate
-      # comment) legitimately skip here, because this checkout is
-      # `apps/pdf-tooling` alone and the maintainer's planning tree lives in a
-      # separate repository. The HISTORY arms do NOT skip: `fetch-depth: 0`
-      # above is what lets them run (PDF-72 corrected this comment, which had
-      # said "five" and had implied the history arms could not run here either).
-      # This job is no longer the ONLY place outside a maintainer's own full
-      # clone where they run, and it had already stopped being it before this
-      # sentence was edited: PDF-34 gave `test` the same depth in the same
-      # breath that it added this job, and `engines-present` /
-      # `without-engines` have it now too. The set of jobs where the history
-      # arms run is exactly the set this file hands real history to -- there is
-      # no other way into it. The opt-in strict posture this comment used to
-      # name is deleted; see the Makefile's `docs-gate` help text and `B-316`.
-      - run: make docs-gate
-
-  license-gate:
-    name: license-gate
-    # PDF-29 bound: p95 17.2s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 0.9 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
-    # 3.11 per PLAN §7.2 mechanism 1. scripts/licenses.py ALSO pins 3.11 for the
-    # environment it measures, so this leg and a developer laptop on 3.14
-    # produce a byte-identical inventory.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.11"
-      - run: uv sync --locked
-      # THE product claim. A red here means a package whose license matches
-      # AGPL|GPL|LGPL (or is UNKNOWN) entered the DISTRIBUTED closure.
-      # Remedy: remove the dependency. NOT: widen the deny pattern — MPL-2.0 is
-      # permitted and recorded (pikepdf bundles libqpdf; PLAN §12 R-11), so a
-      # gate reddening on pikepdf would be a defective gate.
-      - name: Regenerate and gate the license inventory
-        run: make licenses
-      # If this diff is non-empty, the committed inventory is stale relative to
-      # uv.lock. Remedy: run `make licenses` locally and commit the result.
-      - name: Assert THIRD_PARTY_LICENSES is current
-        run: git diff --exit-code -- THIRD_PARTY_LICENSES
-      # The dev tree is scanned too, so nothing goes unobserved — but it does not
-      # block: a GPL dev tool is not on the product's call graph (PLAN §7.3).
-      - name: Dev-tree license scan (informational, non-blocking)
+      - name: In situ make test
         continue-on-error: true
-        run: uv run python scripts/licenses.py check --informational
-
-      # --- PDF-16 inserts the website licenses.json drift diff here (PLAN §12 R-15). ---
-      # Shape: run `make licenses`, then `git diff --exit-code -- website/src/data/licenses.json`.
-      # The generator already writes that file when website/src/data/ exists (PDF-02, scripts/licenses.py).
-
-      - name: Regenerate website licence data
-        run: make licenses
-
-      - name: Fail on website licence drift
-        run: git diff --exit-code -- website/src/data/licenses.json
-
-  build:
-    name: build
-    # PDF-29 bound: p95 15.6s over 15 green runs (33609241110..33724105752, 2026-09-02..2026-09-03);
-    # 3x p95 = 0.8 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      - run: uv build
-      # PLAN §11 requires LICENSE, NOTICE and THIRD_PARTY_LICENSES inside BOTH
-      # artifacts. Asserted by READING the archives, never by trusting the
-      # build backend's include configuration to have stayed correct.
-      - name: Assert both artifacts carry the license files
-        run: uv run --no-project python scripts/assert_artifacts.py
-      - name: Upload dist
+        run: make test PYTEST_ARGS="--junitxml=junit-measure.xml"
+      - name: Upload the junits
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
-
-  website:
-    name: website
-    # PDF-104 bound: p95 35.0s over 25 green runs (ci.yml `website` job, 35546106008..37230496908, 2026-09-20..2026-10-04) -- this job's OWN population, paying PDF-91's owed re-derivation;
-    # + 3.84s for `make website-audit` (local p95 over 20 runs on a loaded host, no CI population yet); 3x(35.0+3.84) = 2 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    # PDF-91's deploy-website.yml `Build` figure (p95 342.0s) did not reproduce from that job's own timestamps (12-25s), so do not restore it.
-    timeout-minutes: 5
-    runs-on: ubuntu-latest
-    steps:
-      # fetch-depth: 0 is load-bearing here for the identical reason it is on
-      # `docs-gate`, `test`, `engines-present`, `without-engines` and
-      # `secret-scan`: arms in tests/test_website_contract.py read a NAMED
-      # COMMIT with `git show` -- PDF-97's rename arms compare the landed
-      # roster against 5265850, the commit this cycle started from, and its
-      # own isolating control asserts that commit carried the pre-rename
-      # spelling. The default shallow checkout does not contain it, so those
-      # arms do not fail loudly on a real defect; they fail on the checkout,
-      # which is worse. PDF-91 created this job before any arm in the module
-      # walked history, and PDF-97 added the first ones -- so this line is the
-      # gate catching a gap in itself, which is the outcome it was built for.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: '22'   # Astro 7 requires Node >=22.12
-          cache: npm
-          cache-dependency-path: website/package-lock.json
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      - run: uv sync --locked
-      - run: make website
-      - run: make website-audit
-
-  startup-latency:
-    name: startup-latency
-    # PDF-117 bound: p95 42.2s over 15 green runs (the JOB's own conclusion: `startup-latency` instances, 5 legs x 3 sequential dispatches of the landing form, throwaway branch pdf117-measure, runs 37580161961..37580642220, 2026-10-07);
-    # 3x p95 = 2.1 min, raised to the 5 min floor. Derivation rule above `jobs:`.
-    timeout-minutes: 5
-    # X-1003 / OR-32: ADVISORY. Not a required context (branch protection is the operator's), ubuntu
-    # only, serial. SKIPPED when ci.yml is CALLED (release.yml and deploy-website.yml gates) via the
-    # `skip_advisory_jobs` input default, so an advisory red can never block a release or a publish.
-    if: ${{ inputs.skip_advisory_jobs != true }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
-          enable-cache: true
-          python-version: "3.13"
-      - run: uv sync --locked
-      - run: make startup-gate
+          name: pdf184-suite-${{ matrix.python-version }}-${{ github.run_id }}
+          path: |
+            junit-measure.xml
+            junit-measure.serial.xml
+          if-no-files-found: warn
+          retention-days: 90

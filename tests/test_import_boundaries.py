@@ -4878,6 +4878,7 @@ def test_the_product_import_ratio_stays_under_its_ceiling(help_imports: HelpImpo
     )
 
 
+@pytest.mark.serial_timing
 def test_total_startup_import_cost_stays_under_its_ceiling(
     startup_cost: StartupCostReadings,
     help_imports: HelpImports,

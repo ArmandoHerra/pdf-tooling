@@ -60,6 +60,9 @@ SERIAL_TIER: Final[dict[str, str]] = {
     "tests/test_engine_gating_census.py::test_the_census_costs_under_one_second_of_cpu": (
         "PDF-175: PDF-82 AC13 cold census derivation, 1.0 s CPU budget"
     ),
+    "tests/test_import_boundaries.py::test_total_startup_import_cost_stays_under_its_ceiling": (
+        "PDF-184: startup-cost ratio, STARTUP_COST_RATIO_CEILING_PER_MILLE, quorum 3 of 5"
+    ),
 }
 
 EMPTY_SERIAL_NOTE: Final[str] = "serial tier: the selected paths hold no serial_timing test"
