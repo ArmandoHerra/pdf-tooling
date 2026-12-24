@@ -301,7 +301,8 @@ _VULNCHECK_RECIPE: Final[tuple[str, str, str]] = (
     'd=$$(mktemp -d) && trap \'rm -f "$$d/pylock.toml"; rmdir "$$d"\' EXIT && \\',
     "uv export --locked --format pylock.toml --all-extras --all-groups --no-emit-project"
     ' --quiet -o "$$d/pylock.toml" && \\',
-    '$(UV_RUN) pip-audit --locked "$$d"',
+    # The one --ignore-vuln is temporary; the Makefile comment above `vulncheck` says when it goes.
+    '$(UV_RUN) pip-audit --locked "$$d" --ignore-vuln CVE-2026-137940',
 )
 
 
