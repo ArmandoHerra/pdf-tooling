@@ -49,12 +49,13 @@ that hollows it out.
 from __future__ import annotations
 
 import ast
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 import pytest
+
+from source_copy import copy_source_tree
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 SRC: Final[Path] = REPO_ROOT / "src" / "pdf_tooling"
@@ -349,7 +350,7 @@ def test_a_planted_destination_readback_is_reported(
     at the one file it was handed cannot pass this.
     """
     scratch = tmp_path / "ops"
-    shutil.copytree(OPS, scratch)
+    copy_source_tree(OPS, scratch)
     planted = scratch / "sneaky.py"
     planted.write_text(source, encoding="utf-8")
 
