@@ -38,14 +38,10 @@ classifiers = [
 # license data are generated from the lockfile and diffed in CI, so an
 # incremental addition turns an unrelated commit's gate red.
 dependencies = [
-  # PDF-23 (2026-09-02, §D8 Arm A): the `<7` ceiling STAYS. Probed at
-  # implementation time (`json.load(urlopen('https://pypi.org/pypi/pypdf/json'))`)
-  # -- no `7.x` release existed (latest published at that probe: 6.16.2, then
-  # the floor). The deprecated reader-attached `replace_contents`
-  # call this ceiling used to contain is gone (AC12); the ceiling is now a
-  # precaution against an unreleased major, not a containment for a known
-  # unreliable call. Re-probe and lift to `<8` once 7.0.0 ships and the suite
-  # has run against it -- tracked as a PDF-23 follow-up, not filed here.
+  # PDF-23 (2026-09-02, §D8 Arm A): the `<7` ceiling stayed. AC12 moved
+  # `watermark`/`stamp` off the reader-attached `replace_contents` path; `ocr`'s
+  # `_normalize_layer_geometry` still transformed a reader-attached page (pypdf
+  # 7.0.0 removed that path) until PDF-186.
   #
   # PDF-98 (2026-10-04): the floor moved 6.16.2 -> 6.19.0 to clear pip-audit
   # PYSEC-2026-4153..4160; 6.19.0 is the lowest version that fixes 4157, 4159
@@ -62,7 +58,13 @@ dependencies = [
   # GHSA-cggf-277g-3q54, GHSA-mfr5-77xh-9j7h in 6.21.4; GHSA-42gh-23hr-vphw,
   # GHSA-4vqv-7265-gm2w, GHSA-62m5-6wh8-28x7, GHSA-x3rh-gjgm-fmqc in 6.21.3);
   # the `<7` ceiling stays (no fix needs 7.x).
-  "pypdf[crypto]>=6.21.4,<7",
+  #
+  # PDF-186 (2026-12-24): floor 6.21.4 -> 7.2.0, the lowest version that fixes
+  # CVE-2026-150312. Ceiling `<7` -> `<7.3`: pypdf 7.3 and later return an
+  # embedded JPEG without re-encoding it on read, which changes the bytes
+  # `compress --images` writes, and `test_pdf176` freezes them. Lifting it is a
+  # decision that needs that output reviewed, not a bump.
+  "pypdf[crypto]>=7.2.0,<7.3",
   "pypdfium2>=5.13.0,<6",
   "reportlab>=5.0.1,<6",
   "pikepdf>=10.12.0,<11",

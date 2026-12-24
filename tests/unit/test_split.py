@@ -233,9 +233,9 @@ def test_at_bookmarks_leading_part_and_duplicate_bookmark(tmp_path: Path) -> Non
     reader = PdfReader(str(source))
     writer = PdfWriter()
     writer.append(reader)
-    writer.add_outline_item("first", 2)  # page 3 (0-based 2)
-    writer.add_outline_item("dup-a", 4)  # page 5
-    writer.add_outline_item("dup-b", 4)  # page 5 again -- must collapse
+    writer.add_outline_item(title="first", page_number=2)  # page 3 (0-based 2)
+    writer.add_outline_item(title="dup-a", page_number=4)  # page 5
+    writer.add_outline_item(title="dup-b", page_number=4)  # page 5 again -- must collapse
     with_outline = tmp_path / "with_outline.pdf"
     with open(with_outline, "wb") as handle:
         writer.write(handle)

@@ -61,7 +61,9 @@ def test_every_fixture_matches_its_own_spec(built: Corpus, name: str) -> None:
     assert len(reader.pages) == spec.page_count, f"{name}: page count"
     for index, page in enumerate(reader.pages):
         text = page.extract_text()
-        assert spec.page_texts[index] in text, f"{name}: page {index} text mismatch"
+        assert " ".join(spec.page_texts[index].split()) in " ".join(text.split()), (
+            f"{name}: page {index} text mismatch"
+        )
 
         # PDF-17/B-084 -- ABSENT and ZERO are different states, and until now
         # this test could not tell them apart: BOTH branches read

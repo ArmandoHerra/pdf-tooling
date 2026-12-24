@@ -275,8 +275,9 @@ def _build_tabular(root: Path) -> tuple[Path, FixtureSpec]:
         made.line(x, top + 12, x, grid_bottom)
     made.showPage()
     made.save()
-    # Newline-joined to match pypdf's own extract_text() ordering for stacked
-    # drawString() calls -- the individual-cell check below is what matters.
+    # Newline-joined, one cell per line, as pypdf 6 extracts these drawString()
+    # calls. pypdf 7 emits one row per line, so the assertion normalizes
+    # whitespace -- the individual-cell check below is what matters.
     flat_text = "\n".join(cell for row in TABLE_GRID for cell in row)
     spec = FixtureSpec(
         name="tabular", page_count=1, page_size=_LETTER, page_texts=(flat_text,), table=TABLE_GRID
@@ -362,6 +363,23 @@ def _build_metadata_typed(root: Path) -> tuple[Path, FixtureSpec]:
     return path, spec
 
 
+#: The XMP packet pypdf 6.21.4 writes for `xmp_bearing`, byte for byte. A literal,
+#: not pypdf's serializer: pypdf 7 omits the XML declaration (#4296), which would
+#: move the fixture's bytes and every stdout pin built on them (PDF-186).
+_XMP_BEARING_PACKET: Final[bytes] = (
+    b'<?xml version="1.0" encoding="utf-8"?><?xpacket begin="\xef\xbb\xbf" id="W5M0Mp'
+    b'CehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="pypd'
+    b'f">\n    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns'
+    b'#">\n        <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1'
+    b'/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:pdf="http://ns.adobe'
+    b'.com/pdf/1.3/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:pdf'
+    b'aid="http://www.aiim.org/pdfa/ns/id/" xmlns:pdfx="http://ns.adobe.com/'
+    b'pdfx/1.3/" rdf:about="">\n        <dc:title><rdf:Alt><rdf:li xml:lang="'
+    b'x-default">XMP Bearing Title</rdf:li></rdf:Alt></dc:title></rdf:Descri'
+    b'ption>\n    </rdf:RDF>\n</x:xmpmeta><?xpacket end="r"?>'
+)
+
+
 def _build_xmp_bearing(root: Path) -> tuple[Path, FixtureSpec]:
     """AC4's own fixture: an XMP packet whose `dc:title` AGREES with
     `/Title`, so `meta set --title X` updating both halves has something to
@@ -377,9 +395,7 @@ def _build_xmp_bearing(root: Path) -> tuple[Path, FixtureSpec]:
 
     reader = PdfReader(str(plain))
     writer = PdfWriter(clone_from=reader)
-    xmp = XmpInformation.create()
-    xmp.dc_title = {"x-default": "XMP Bearing Title"}
-    writer.xmp_metadata = xmp
+    writer.xmp_metadata = _XMP_BEARING_PACKET
     with open(path, "wb") as handle:  # noqa: PTH123 - test-only scratch
         writer.write(handle)
     plain.unlink()

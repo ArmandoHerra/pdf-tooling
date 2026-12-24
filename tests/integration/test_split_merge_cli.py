@@ -47,8 +47,8 @@ def _outlined_source(directory: Path, pages: int) -> Path:
     reader = PdfReader(str(base))
     writer = PdfWriter()
     writer.append(reader)
-    writer.add_outline_item("first", 0)
-    writer.add_outline_item("second", pages // 2)
+    writer.add_outline_item(title="first", page_number=0)
+    writer.add_outline_item(title="second", page_number=pages // 2)
     outlined = directory / "outlined.pdf"
     with open(outlined, "wb") as handle:
         writer.write(handle)

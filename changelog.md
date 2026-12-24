@@ -20,6 +20,14 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-186] Migrate to pypdf 7.2: writer-attach the OCR layer transform, keyword add_outline_item, require >=7.2.0,<7.3 — 2026-12-24
+
+- pdf-tooling now runs on pypdf 7: the requirement is `pypdf[crypto]>=7.2.0,<7.3` (was `>=6.21.4,<7`) and the lock moves pypdf 6.21.4 → 7.2.0 (`THIRD_PARTY_LICENSES` regenerated). 7.2.0 is the lowest version that fixes CVE-2026-150312. Dependabot PR #126 is superseded.
+- The ceiling is `<7.3` because pypdf 7.3 and later no longer re-encode an embedded JPEG on read, which changes the bytes `compress --images` writes. Lifting it needs that output reviewed.
+- `ocr` attaches each recognised text-layer page to its output before transforming it. pypdf 7 removed the old path, which also printed a pypdf deprecation warning on 6.x. The layer's geometry is unchanged.
+- Bookmark writing (`merge --bookmarks preserve`, `split`) passes pypdf's outline arguments by keyword, and the trailer `/ID` handling works with pypdf 7.2's renamed internals.
+- No exit code, flag, JSON key or `schema_version` changes, but three metadata results do. `meta set` ends a rewritten XMP packet with `end="r"` (not updatable in place) where it used to keep the input's `end="w"`, because no padding is written. `meta get` and `info` read `/Info` text stored as UTF-8 correctly instead of garbling it. `meta set` keeps a trailer `/ID` whose first or second byte is zero, which it used to corrupt.
+
 ## [PDF-183] Carry the input's trailer /ID through the page-rebuild verbs — 2026-12-02
 
 - `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp` and `ocr` now write a trailer `/ID`: the first element is the input's (for `merge`, the first input's), the second is regenerated from the output's content, per ISO 32000-2 §14.4 (`9a41fb48db`, `B-477`). An input without an `/ID` gets a newly minted pair.
