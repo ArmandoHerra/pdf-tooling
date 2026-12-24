@@ -155,10 +155,14 @@ lint: ## Lint the tree
 typecheck: ## Type-check src/ in strict mode
 	$(UV_RUN) mypy src/
 
+# TEMPORARY exception (2026-12-24, operator-approved): CVE-2026-137940, Pillow <= 13.0.0, crash in
+# ImageMath integer divide/modulo. No fixed release exists yet, and neither src/ nor any locked
+# runtime dependency uses ImageMath. Remove the --ignore-vuln below, and its pin in
+# tests/test_gate_parity.py (_VULNCHECK_RECIPE), when the lock moves to Pillow 13.1.0 or later.
 vulncheck: ## Audit every locked package -- runtime, all extras, all dev groups -- for known CVEs
 	d=$$(mktemp -d) && trap 'rm -f "$$d/pylock.toml"; rmdir "$$d"' EXIT && \
 	uv export --locked --format pylock.toml --all-extras --all-groups --no-emit-project --quiet -o "$$d/pylock.toml" && \
-	$(UV_RUN) pip-audit --locked "$$d"
+	$(UV_RUN) pip-audit --locked "$$d" --ignore-vuln CVE-2026-137940
 
 sast: ## Static security analysis of src/
 	$(UV_RUN) bandit -r src/ -c pyproject.toml
