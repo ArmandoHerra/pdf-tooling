@@ -20,6 +20,11 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [B-607] fix: tests that copy the source tree skip __pycache__ — 2026-12-24
+
+- Sixteen copies of `src/`, `ops/` or `adapters/` in four test modules could fail when a temporary `.pyc` file, written by another test worker, vanished during the copy. This failed the required `website` check in two of five CI attempts on PR #148. They now go through one helper, `tests/source_copy.py`, which leaves out `__pycache__`; none of these tests read it. A new test plants a vanished `.pyc`, and another fails if a test copies a live source tree directly.
+- Tests only; the product is unchanged.
+
 ## [B-606] fix: the page verbs copy the input's trailer /ID byte for byte — 2026-12-24
 
 - `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp`, `ocr` and `compress --images` could change the first `/ID` element they carry over (`PDF-183`, not in a released version). An identifier with a zero first or second byte, about 0.6% of random ones, gained a UTF-16 byte-order mark. On pypdf 7.2, one that starts with a UTF-8 byte-order mark lost it. Both now keep the input's exact bytes.

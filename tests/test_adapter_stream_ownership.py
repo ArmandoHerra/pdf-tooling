@@ -62,7 +62,6 @@ from __future__ import annotations
 import ast
 import io
 import json
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -78,6 +77,7 @@ if str(TESTS_DIR) not in sys.path:  # pragma: no cover - import plumbing
     sys.path.insert(0, str(TESTS_DIR))
 
 from registry import REPO_ROOT, run_cli  # noqa: E402
+from source_copy import copy_source_tree  # noqa: E402
 
 SRC: Final[Path] = REPO_ROOT / "src"
 ADAPTERS: Final[Path] = SRC / "pdf_tooling" / "adapters"
@@ -371,7 +371,7 @@ _PLANT_BYTES = (
 def _planted_adapters(tmp_path: Path, source: str) -> Path:
     """A copy of ``adapters/`` with one extra module in it. The real tree is read-only."""
     scratch = tmp_path / "adapters"
-    shutil.copytree(ADAPTERS, scratch)
+    copy_source_tree(ADAPTERS, scratch)
     (scratch / "sneaky.py").write_text(source)
     return scratch
 

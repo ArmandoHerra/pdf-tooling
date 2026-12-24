@@ -95,7 +95,6 @@ from __future__ import annotations
 import ast
 import os
 import re
-import shutil
 import statistics
 import subprocess
 import sys
@@ -109,6 +108,7 @@ from typing import Final, NamedTuple
 import pytest
 
 from ceiling_register import ceiling
+from source_copy import copy_source_tree
 
 # --------------------------------------------------------------------------- #
 # Shared machinery. PDF-05 and PDF-06 build their sections on this and add to it
@@ -624,7 +624,7 @@ def test_a_planted_violation_fails_the_walk(
 ) -> None:
     """Copy src/, plant a violation, and confirm the walk turns red."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / relative
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text(source)
@@ -842,7 +842,7 @@ def test_a_second_prefix_literal_is_caught(tmp_path: Path) -> None:
     so a discovery walk cannot grow its own copy of the namespace and drift.
     """
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / "pdf_tooling" / "ops" / "discovery.py"
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text('from typing import Final\n\nSCAN_PREFIX: Final[str] = ".pdftoolkit-"\n')
@@ -1221,7 +1221,7 @@ def test_each_violation_class_reports_only_its_own_kind(
     tmp_path: Path,
 ) -> None:
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / relative
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text(source)
@@ -1315,7 +1315,7 @@ def test_a_planted_section_2_violation_fails_the_walk(
 ) -> None:
     """Copy src/, plant one violation, and confirm Section 2 turns red."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / relative
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text(source)
@@ -1814,7 +1814,7 @@ def test_a_planted_section_3_violation_fails_the_walk(
 ) -> None:
     """Copy src/, plant one below-L1 typer/click import, confirm Section 3 turns red."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / relative
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text(source)
@@ -2051,7 +2051,7 @@ def test_a_planted_section_4_violation_fails_the_walk(
     show this instrument detects a case already known to have happened.
     """
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / relative
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text(source)
@@ -2391,7 +2391,7 @@ def test_pdf84_the_split_derivation_notices_a_moved_kwarg(tmp_path: Path) -> Non
     group_a, group_b, group_c = confirmation_gate_groups(SRC)
     module_of = {verb.name: verb.module for verb in discover_verbs()}
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     victim = scratch / Path(*module_of[group_a[0]].split(".")).with_suffix(".py")
     source = victim.read_text()
     assert "in_place=True," in source, f"{victim.name} no longer passes the in-place limb"
@@ -2574,7 +2574,7 @@ def test_a_planted_section_5_violation_fails_the_walk(
     """Copy src/, plant one refusal-class mention under ops/, confirm Section 5
     turns red."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / relative
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text(source)
@@ -6320,7 +6320,7 @@ def test_ac12_exactly_one_same_destination_call_site_exists() -> None:
 def test_ac12_a_second_call_site_fails_the_walk(tmp_path: Path) -> None:
     """Copy src/, plant a second `same_destination(` call, confirm red."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / "pdf_tooling" / "ops" / "_pdf89_planted.py"
     planted.write_text(
         "from pdf_tooling.safety.paths import same_destination\n\n\n"
@@ -6364,7 +6364,7 @@ def test_ac13b_a_fourth_sources_bearing_construction_fails_the_walk(tmp_path: Pa
     """Copy src/, plant a fourth `AtomicWriter(..., sources=...)` construction
     outside the allowlisted pair, confirm red."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / "pdf_tooling" / "ops" / "_pdf89_planted_writer.py"
     planted.write_text(
         "from pdf_tooling.safety.atomic import AtomicWriter\n\n\n"
@@ -6491,7 +6491,7 @@ def test_ac18_a_second_helper_invocation_reds_only_the_invocation_count(tmp_path
     must red the invocation-count arm above without touching the scope arm --
     the plant introduces no new `os.umask(` call site of its own."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / "pdf_tooling" / "ops" / "_pdf90_planted_second_read.py"
     planted.write_text(
         "from pdf_tooling.safety.atomic import _read_umask_once\n\n\n_SECOND = _read_umask_once()\n"
@@ -6512,7 +6512,7 @@ def test_ac18_a_stray_os_umask_call_reds_only_the_scope_arm(tmp_path: Path) -> N
     the scope arm above without changing the invocation count -- the plant
     calls `os.umask` directly and never calls `_read_umask_once`."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     planted = scratch / "pdf_tooling" / "ops" / "_pdf90_planted_stray_umask.py"
     planted.write_text("import os\n\n\ndef relax() -> None:\n    os.umask(0o022)\n")
     umask_sites, helper_sites = _umask_census(scratch)
@@ -6708,7 +6708,7 @@ def test_b367_plant_matrix(
     assert the exact tier it lands in -- `outer` is tier 1 only, `inner` is
     tier 2 only, `none` is neither (the chokepoint file itself)."""
     scratch = tmp_path / "src"
-    shutil.copytree(SRC, scratch)
+    copy_source_tree(SRC, scratch)
     target = scratch / "pdf_tooling" / relative
     target.write_text(target.read_text() + source)
 

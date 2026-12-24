@@ -52,7 +52,6 @@ import ast
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from html import unescape as html_unescape
@@ -82,6 +81,7 @@ IMPORT_BOUNDARIES_TEST: Final[Path] = Path(__file__).resolve().parent / "test_im
 _tests_dir = str(Path(__file__).resolve().parent)
 if _tests_dir not in sys.path:
     sys.path.insert(0, _tests_dir)
+from source_copy import copy_source_tree  # noqa: E402  (path must be set up first)
 from test_import_boundaries import (  # noqa: E402  (path must be set up first)
     ENGINE_MODULES,
     SPAWN_MODULES,
@@ -296,11 +296,11 @@ def _port_backing_adapters(pdf_tooling_root: Path) -> set[str]:
 
 
 def _copy_pdf_tooling(tmp_path: Path) -> Path:
-    """Every plant below runs against a `shutil.copytree` under `tmp_path`,
+    """Every plant below runs against a `copy_source_tree` copy under `tmp_path`,
     never the real tree -- `pytest`'s own `tmp_path` fixture, the product's
     own idiom (`test_import_boundaries.py`'s `tmp_path`-based plants)."""
     tmp_pkg = tmp_path / "pdf_tooling"
-    shutil.copytree(PDF_TOOLING_SRC, tmp_pkg)
+    copy_source_tree(PDF_TOOLING_SRC, tmp_pkg)
     return tmp_pkg
 
 
@@ -1000,9 +1000,9 @@ def test_ac22_the_changelog_carries_a_pdf96_entry_directly_below_the_anchor() ->
     anchor_line_end = text.index("\n", anchor_idx) + 1
     remainder = text[anchor_line_end:].lstrip("\n")
     first_line = remainder.splitlines()[0]
-    assert first_line.startswith("## [B-606] "), (
-        "the B-606 entry must be the first heading directly below the anchor line"
+    assert first_line.startswith("## [B-607] "), (
+        "the B-607 entry must be the first heading directly below the anchor line"
     )
-    assert re.match(r"^## \[B-606\] .+ — \d{4}-\d{2}-\d{2}$", first_line), (
+    assert re.match(r"^## \[B-607\] .+ — \d{4}-\d{2}-\d{2}$", first_line), (
         f"changelog heading does not match the required format: {first_line!r}"
     )
