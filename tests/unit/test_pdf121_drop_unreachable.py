@@ -44,6 +44,7 @@ from pdf_tooling.adapters import pypdf_structure  # noqa: E402
 from pdf_tooling.adapters.pypdf_structure import (  # noqa: E402
     PypdfStructureAdapter,
     _drop_unreachable,
+    _file_ids_attr,
 )
 
 
@@ -152,9 +153,10 @@ def test_u2_info_root_is_kept() -> None:
 def test_u2_id_root_is_kept_when_the_trailer_id_is_an_indirect_object() -> None:
     reader = pypdf.PdfReader(io.BytesIO(pdf_with_indirect_id()))
     writer = pypdf.PdfWriter(clone_from=reader)
-    id_index = next(i for i, o in enumerate(writer._objects) if o is writer._ID)  # noqa: SLF001
+    file_ids = getattr(writer, _file_ids_attr(writer))
+    id_index = next(i for i, o in enumerate(writer._objects) if o is file_ids)  # noqa: SLF001
     _drop_unreachable(writer)
-    assert writer._objects[id_index] is writer._ID, "the /ID root was dropped"  # noqa: SLF001
+    assert writer._objects[id_index] is file_ids, "the /ID root was dropped"  # noqa: SLF001
     buffer = io.BytesIO()
     writer.write(buffer)
     with pikepdf.open(io.BytesIO(buffer.getvalue())) as pdf:
@@ -230,16 +232,29 @@ def test_u4_canary_clean_on_the_installed_pypdf() -> None:
     )
 
 
-PRIVATES = ("_objects", "_root_object", "_info_obj", "_ID", "_encrypt_entry")
+#: ``file_ids`` is a logical slot: the attribute name moved in pypdf 7.2 (PDF-186).
+PRIVATES = ("_objects", "_root_object", "_info_obj", "file_ids", "_encrypt_entry")
 
 
 @pytest.mark.parametrize("missing", PRIVATES)
 def test_u4_a_renamed_pypdf_private_raises_instead_of_passing_silently(missing: str) -> None:
     real = blank_writer()
-    double = types.SimpleNamespace(**{name: getattr(real, name) for name in PRIVATES})
-    delattr(double, missing)
+    names = {slot: _file_ids_attr(real) if slot == "file_ids" else slot for slot in PRIVATES}
+    double = types.SimpleNamespace(**{name: getattr(real, name) for name in names.values()})
+    delattr(double, names[missing])
     with pytest.raises(AttributeError):
         _drop_unreachable(double)
+
+
+def test_u4_a_writer_with_neither_file_id_name_raises() -> None:
+    writer = blank_writer()
+    for name in ("_file_identifiers", "_ID"):
+        if hasattr(writer, name):
+            delattr(writer, name)
+    with pytest.raises(AttributeError):
+        _file_ids_attr(writer)
+    with pytest.raises(AttributeError):
+        _drop_unreachable(writer)
 
 
 def test_u4_a_writer_double_without_objects_raises() -> None:

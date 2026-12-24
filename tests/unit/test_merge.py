@@ -347,9 +347,9 @@ def test_bookmarks_preserve_remaps_and_drops_unselected(tmp_path: Path) -> None:
     reader = PdfReader(str(source))
     writer = PdfWriter()
     writer.append(reader)
-    writer.add_outline_item("at-1", 0)
-    writer.add_outline_item("at-5", 4)
-    writer.add_outline_item("at-9", 8)
+    writer.add_outline_item(title="at-1", page_number=0)
+    writer.add_outline_item(title="at-5", page_number=4)
+    writer.add_outline_item(title="at-9", page_number=8)
     with_outline = tmp_path / "with_outline.pdf"
     with open(with_outline, "wb") as handle:
         writer.write(handle)

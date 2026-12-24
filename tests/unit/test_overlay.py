@@ -796,18 +796,11 @@ def test_ac11_array_contents_shared_element_scopes_and_preserves(corpus, tmp_pat
 # `composite_layer` call, and the guard itself can fail (a
 # `simplefilter("always")` catch, never a mere absence of output).
 #
-# `ocr` is the THIRD consumer and is deliberately NOT asserted zero here --
-# see `tests/integration/test_ocr.py`'s own AC12 arm and this spec's report
-# for why: `adapters/tesseract_ocr.py::_normalize_layer_geometry` calls
-# `page.add_transformation(...)`, which ALSO reaches `replace_contents` on a
-# page that is measured, not assumed, to be reader-attached (NOT
-# writer-attached as this spec's own Design §D6 claims) at the moment it is
-# called -- a residual warning from a call site this spec's Scope puts OUT
-# of bounds (`ocr`'s geometry normalization is `PDF-15`'s). AC12's own text:
-# "If the post-fix full-suite census is non-zero for reasons outside these
-# three consumers, report the residue -- do not widen the guard to hide it."
-# This is exactly that residue, reported rather than silently absorbed into
-# a false "zero" claim for `ocr`.
+# `ocr` is the THIRD consumer and is not asserted here -- see
+# `tests/integration/test_ocr.py`'s own AC12 arm. Its transform in
+# `adapters/tesseract_ocr.py::_normalize_layer_geometry` is writer-attached
+# since PDF-186, which `tests/unit/test_pdf186_pypdf7_migration.py` asserts
+# without tesseract.
 #
 # The FULL-SUITE census (whole-suite figures recorded in the Implementation
 # Log per Design §D3/Validation step 3) is a shell command, not a pytest

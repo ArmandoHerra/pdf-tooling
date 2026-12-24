@@ -177,6 +177,10 @@ def _normalize_layer_geometry(
        at all -- it is a pypdf method and this whole function exists
        precisely because ``ops/ocr.py`` cannot import pypdf).
 
+    The page is writer-attached before ``add_transformation``, because a
+    reader-attached transform reaches ``replace_contents``, which pypdf 7
+    removed (PDF-186).
+
     Verified against a live ``/Rotate 90`` fixture end to end (this spec's
     Implementation Log) rather than by derivation alone -- AC7 is exactly
     this function's own acceptance signal.
@@ -191,7 +195,8 @@ def _normalize_layer_geometry(
 
     try:
         reader = PdfReader(io.BytesIO(raw_pdf_bytes))
-        page = reader.pages[0]
+        writer = PdfWriter()
+        page = writer.add_page(reader.pages[0])  # writer-attached (PDF-186)
     except (PdfReadError, IndexError, OSError, ValueError) as error:
         raise FailureError(
             f"tesseract's text-layer page could not be read back: {error}"
@@ -232,8 +237,6 @@ def _normalize_layer_geometry(
     page.cropbox.lower_left = (0, 0)
     page.cropbox.upper_right = (page_width_pt, page_height_pt)
 
-    writer = PdfWriter()
-    writer.add_page(page)
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()

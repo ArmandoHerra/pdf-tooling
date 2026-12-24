@@ -56,6 +56,10 @@ _NAME: Final[str] = "pypdf"
 _DISTRIBUTION: Final[str] = "pypdf"
 _MODULE: Final[str] = "pypdf"
 
+#: The pypdf writer method that serialises the body for `_content_checksum`.
+#: A private, read with no default: a rename raises at the first write.
+_STRUCTURE_WRITER: Final[str] = "_write_pdf_structure"
+
 #: What this adapter claims it can do. ``ports.require(..., capability=...)``
 #: selects on these tokens, so they are a contract between adapters and the
 #: registry rather than documentation.
@@ -614,6 +618,17 @@ def _unlock_with_password(
         raise AuthError(message_wrong_password, path=path)
 
 
+def _file_ids_attr(writer: Any) -> str:
+    """The pypdf attribute that holds the trailer /ID array: `_file_identifiers`
+    (pypdf >= 7.2) or `_ID` (before 7.2). FAIL-CLOSED like
+    `_drop_unreachable`: a pypdf that has neither raises AttributeError at the
+    first write instead of silently dropping or ignoring /ID."""
+    for name in ("_file_identifiers", "_ID"):
+        if hasattr(writer, name):
+            return name
+    raise AttributeError("PdfWriter has neither '_file_identifiers' nor '_ID'")
+
+
 def _drop_unreachable(writer: Any) -> None:
     """Null every object of ``writer`` that the trailer does not reach (PDF-121).
 
@@ -639,7 +654,8 @@ def _drop_unreachable(writer: Any) -> None:
     from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
 
     objects = writer._objects  # noqa: SLF001
-    roots = [writer._root_object, writer._info_obj, writer._ID, writer._encrypt_entry]  # noqa: SLF001
+    file_ids = getattr(writer, _file_ids_attr(writer))
+    roots = [writer._root_object, writer._info_obj, file_ids, writer._encrypt_entry]  # noqa: SLF001
     pinned = {id(root) for root in roots if root is not None}
     stack = [root for root in roots if root is not None]
     keep: set[int] = set()
@@ -683,11 +699,31 @@ def _donor_id_array(reader: Any) -> Any:
     return ArrayObject([ByteStringObject(id0), ByteStringObject(id0)])
 
 
+def _content_checksum(writer: Any) -> Any:
+    """pypdf 6.21.4's `PdfWriter._compute_document_identifier`, ported: the MD5
+    hex digest of the serialised body, without xref or trailer. pypdf 7 replaced
+    it with random bytes, which would make two runs differ (PDF-186)."""
+    import hashlib
+
+    from pypdf.generic import ByteStringObject
+
+    stream = io.BytesIO()
+    getattr(writer, _STRUCTURE_WRITER)(stream)
+    digest = hashlib.md5(stream.getvalue(), usedforsecurity=False).hexdigest()
+    return ByteStringObject(digest.encode("utf8"))
+
+
 def _finish_identifiers(writer: Any) -> None:
-    """PDF-183 (ISO 32000-2 section 14.4): keep ID[0], set ID[1] to pypdf's content
-    checksum (`PdfWriter.generate_file_identifiers`, deterministic). With no
-    carried ID it mints ID[0] == ID[1], a file first written."""
-    writer.generate_file_identifiers()
+    """PDF-183 (ISO 32000-2 section 14.4): keep ID[0], set ID[1] to the content
+    checksum (`_content_checksum`, deterministic). With no carried ID it mints
+    ID[0] == ID[1], a file first written."""
+    from pypdf.generic import ArrayObject
+
+    checksum = _content_checksum(writer)
+    slot = _file_ids_attr(writer)
+    current = getattr(writer, slot)
+    first = current[0] if current else checksum
+    setattr(writer, slot, ArrayObject((first, checksum)))
 
 
 class PypdfStructureAdapter:
@@ -924,7 +960,7 @@ class PypdfStructureAdapter:
             writer.append(reader)
             carried_id = _donor_id_array(reader)
             if carried_id is not None:
-                writer._ID = carried_id  # noqa: SLF001 -- PDF-183: ID[0] survives the pass
+                setattr(writer, _file_ids_attr(writer), carried_id)  # PDF-183: keep ID[0]
             page_list = list(writer.pages)
         except PdfReadError as error:
             raise FailureError(f"could not read PDF: {error}") from error
@@ -1498,21 +1534,21 @@ class PypdfStructureWriter:
             self._writer.add_page(reader.pages[number - 1])
 
     def add_outline_entry(self, title: str, page_number: int) -> None:
-        self._writer.add_outline_item(title, page_number - 1)
+        self._writer.add_outline_item(title=title, page_number=page_number - 1)
 
     def import_outline(self, document: PypdfOpenDocument, *, page_map: Mapping[int, int]) -> None:
         for title, source_page in document.top_level_outline():
             destination = page_map.get(source_page)
             if destination is None:
                 continue  # dropped: not selected (Design §D3, `--bookmarks preserve`)
-            self._writer.add_outline_item(title, destination - 1)
+            self._writer.add_outline_item(title=title, page_number=destination - 1)
 
     def write(self, stream: IO[bytes]) -> None:
         if self._carry_metadata and self._donor is not None:
             self._carry_donor_metadata(self._donor)
             carried_id = _donor_id_array(self._donor._open_reader)
             if carried_id is not None:
-                self._writer._ID = carried_id  # noqa: SLF001 -- PDF-183: ID[0] carried
+                setattr(self._writer, _file_ids_attr(self._writer), carried_id)  # PDF-183
         _drop_unreachable(self._writer)
         if self._carry_metadata and self._donor is not None:
             _finish_identifiers(self._writer)

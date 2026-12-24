@@ -36,6 +36,8 @@ from pypdf.generic import (
     NumberObject,
 )
 
+from pdf_tooling.adapters.pypdf_structure import _file_ids_attr
+
 TESTS_DIR = Path(__file__).resolve().parents[1]
 if str(TESTS_DIR) not in sys.path:  # pragma: no cover - import plumbing
     sys.path.insert(0, str(TESTS_DIR))
@@ -170,7 +172,7 @@ def _pypdf_pdf(path: Path, id_value: Any, *, pages: int = 3) -> None:
     for _ in range(pages):
         writer.add_blank_page(612, 792)
     if id_value is not None:
-        writer._ID = id_value  # noqa: SLF001 -- fixtures only: a hand-set trailer /ID
+        setattr(writer, _file_ids_attr(writer), id_value)  # fixtures only: a hand-set trailer /ID
     with path.open("wb") as handle:
         writer.write(handle)
 
@@ -242,9 +244,10 @@ def fx(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     writer = pypdf.PdfWriter()
     for _ in range(3):
         writer.add_blank_page(612, 792)
-    writer._ID = writer._add_object(  # noqa: SLF001 -- fixtures only
+    id_ref = writer._add_object(  # noqa: SLF001 -- fixtures only
         ArrayObject([ByteStringObject(ID_A), ByteStringObject(ID_B_REQUESTED)])
     )
+    setattr(writer, _file_ids_attr(writer), id_ref)
     with at("indirect").open("wb") as handle:
         writer.write(handle)
     indirect, kinds = raw_id_kinds(out["indirect"])
