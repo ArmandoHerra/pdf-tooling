@@ -691,7 +691,7 @@ def _donor_id_array(reader: Any) -> Any:
     if not all(isinstance(element, ByteStringObject | TextStringObject) for element in elements):
         return None
     if isinstance(first, TextStringObject):
-        id0 = first.get_original_bytes()
+        id0 = first.original_bytes  # the bytes as read; get_original_bytes() re-encodes the text
     else:
         id0 = bytes(first)
     if not id0:

@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [B-606] fix: the page verbs copy the input's trailer /ID byte for byte — 2026-12-24
+
+- `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp`, `ocr` and `compress --images` could change the first `/ID` element they carry over (`PDF-183`, not in a released version). An identifier with a zero first or second byte, about 0.6% of random ones, gained a UTF-16 byte-order mark. On pypdf 7.2, one that starts with a UTF-8 byte-order mark lost it. Both now keep the input's exact bytes.
+- No flag, exit code, JSON key, message or `schema_version` changes.
+- Also changed by the move to pypdf 7.2, and missing from the `PDF-186` entry below: `merge --bookmarks preserve` and `compress --images` keep bookmark titles stored as UTF-8 that contain characters such as `漢字` or emoji, which came out garbled before.
+
 ## [PDF-186] Migrate to pypdf 7.2: writer-attach the OCR layer transform, keyword add_outline_item, require >=7.2.0,<7.3 — 2026-12-24
 
 - pdf-tooling now runs on pypdf 7: the requirement is `pypdf[crypto]>=7.2.0,<7.3` (was `>=6.21.4,<7`) and the lock moves pypdf 6.21.4 → 7.2.0 (`THIRD_PARTY_LICENSES` regenerated). 7.2.0 is the lowest version that fixes CVE-2026-150312. Dependabot PR #126 is superseded.

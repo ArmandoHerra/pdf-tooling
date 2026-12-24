@@ -199,7 +199,7 @@ def _id_bytes(reader: pypdf.PdfReader) -> list[bytes]:
     found: list[bytes] = []
     for item in reader.trailer["/ID"]:
         if isinstance(item, pypdf.generic.TextStringObject):
-            found.append(item.get_original_bytes())
+            found.append(item.original_bytes)
         else:
             found.append(bytes(item))
     return found
@@ -652,6 +652,35 @@ def test_ac9_text_string_id_zero_is_carried_byte_exact(
     ident = read_id(cell.dir / "out.pdf")
     assert ident is not None
     assert ident[0] == bytes(range(0xC0, 0xD0))
+    _check_valid(cell.dir / "out.pdf")
+
+
+@pytest.mark.parametrize(
+    "id_zero",
+    [
+        b"\x00A" + b"z" * 14,  # pypdf guesses UTF-16BE without a byte-order mark
+        b"A\x00" + b"z" * 14,  # UTF-16LE without a byte-order mark
+        b"\xfe\xff\x00A" + b"\x00z" * 6,
+        b"\xff\xfeA\x00" + b"z\x00" * 6,
+        b"\xef\xbb\xbf" + b"z" * 13,
+    ],
+    ids=["nul-first", "nul-second", "utf16be-bom", "utf16le-bom", "utf8-bom"],
+)
+def test_ac9_unicode_looking_id_zero_is_carried_byte_exact(
+    cell_factory: Any, tmp_path: Path, id_zero: bytes
+) -> None:
+    """A binary ID[0] that pypdf decodes as Unicode text keeps its exact bytes:
+    no byte-order mark is added and none is dropped."""
+    source = tmp_path / "unicode-looking.pdf"
+    _pypdf_pdf(source, ArrayObject([ByteStringObject(id_zero), ByteStringObject(ID_B_REQUESTED)]))
+    read_back = pypdf.PdfReader(str(source)).trailer["/ID"][0]
+    assert isinstance(read_back, pypdf.generic.TextStringObject), "the fixture must read as text"
+    cell = cell_factory("direct")
+    cell.stage("in.pdf", source)
+    assert _run_leaf(cell, "extract").returncode == 0
+    ident = read_id(cell.dir / "out.pdf")
+    assert ident is not None
+    assert ident[0] == id_zero
     _check_valid(cell.dir / "out.pdf")
 
 
