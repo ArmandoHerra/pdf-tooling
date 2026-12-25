@@ -256,17 +256,25 @@ jobs:
       #   rule: attempt_s = ceil10(3 x p95); budget_s = floor(job_s - pre_max_s - install_max_s - post_max_s);
       #         attempts = floor(budget_s / (update_attempt_s + download_attempt_s))
       # The dpkg half (`--no-download`) touches no network and is bounded by the job.
+      # PDF-187 (B-524): a retry starts at the NEXT mirror of the image's own list,
+      # because a slow mirror stays slow for the same runner. apt leaves a mirror
+      # only when it fails, never when it trickles, so `skip` makes the slow one
+      # fail at once: a per-host proxy on a closed local port. No system file is
+      # edited, no attempt or second is added, and apt checks signatures as before.
       - name: Install engines
         env:
           ENGINES_UPDATE_ATTEMPT_S: "40"
           ENGINES_DOWNLOAD_ATTEMPT_S: "60"
           ENGINES_FETCH_ATTEMPTS: "3"
+          ENGINES_MIRROR_LIST: /etc/apt/apt-mirrors.txt
         run: |
           set -euo pipefail
           pkgs=(tesseract-ocr tesseract-ocr-eng libreoffice-writer)
+          skip=()
+          mirror() { sed -nE "s#^https?://([^/:[:space:]]+)[^[:space:]]*[[:space:]]+priority:$1\$#\1#p" "${ENGINES_MIRROR_LIST}"; }
           fetch() {
-            sudo timeout -s KILL "${ENGINES_UPDATE_ATTEMPT_S}" apt-get update &&
-              sudo timeout -s KILL "${ENGINES_DOWNLOAD_ATTEMPT_S}" apt-get install -y --download-only "${pkgs[@]}"
+            sudo timeout -s KILL "${ENGINES_UPDATE_ATTEMPT_S}" apt-get update "${skip[@]}" &&
+              sudo timeout -s KILL "${ENGINES_DOWNLOAD_ATTEMPT_S}" apt-get install -y --download-only "${skip[@]}" "${pkgs[@]}"
           }
           attempt=1
           until fetch; do
@@ -276,6 +284,12 @@ jobs:
               exit 1
             fi
             echo "::warning title=Install engines::apt fetch attempt ${attempt}/${ENGINES_FETCH_ATTEMPTS} failed (rc ${rc}); retrying (PDF-147)"
+            if slow="$(mirror "${attempt}")" && next="$(mirror "$((attempt + 1))")" && [ -n "${slow}" ] && [ -n "${next}" ]; then
+              echo "leaving ${slow}; the next attempt starts at ${next} (PDF-187)"
+              skip+=(-o Acquire::Retries=0 -o "Acquire::http::Proxy::${slow}=http://127.0.0.1:9" -o "Acquire::https::Proxy::${slow}=http://127.0.0.1:9")
+            else
+              echo "::warning title=apt mirror list::no mirror after priority ${attempt} in ${ENGINES_MIRROR_LIST}; the next attempt uses the same mirrors (PDF-187)"
+            fi
             attempt=$((attempt + 1))
           done
           sudo apt-get install -y --no-download "${pkgs[@]}"
