@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-187] Keep the engines-present engine install working when the apt mirror stalls — 2026-12-25
+
+- The `engines-present` job installs its engines with apt, and all three bounded attempts started at the same mirror, so one slow mirror could fail the job before any test ran (`B-524`, ledger `ae19c17972`). After a cut attempt, the next one now starts at the next mirror in the runner image's own list. `release.yml` and `deploy-website.yml` get the same through their call to `ci.yml`.
+- If all three mirrors stall, or the package lists cannot be verified, the step still fails as before. The attempt count, the timeouts, the job set and apt's signature checks are unchanged, and no system file is edited.
+- New `tests/test_ci_mirror_failover.py` runs the step's own text with the real `apt-get` against slow and wrong local mirrors. CI and tests only; the product is unchanged.
+
 ## [B-607] fix: tests that copy the source tree skip __pycache__ — 2026-12-24
 
 - Sixteen copies of `src/`, `ops/` or `adapters/` in four test modules could fail when a temporary `.pyc` file, written by another test worker, vanished during the copy. This failed the required `website` check in two of five CI attempts on PR #148. They now go through one helper, `tests/source_copy.py`, which leaves out `__pycache__`; none of these tests read it. A new test plants a vanished `.pyc`, and another fails if a test copies a live source tree directly.
