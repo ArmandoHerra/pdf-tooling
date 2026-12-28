@@ -1,6 +1,6 @@
 """PDF-183 (R-08, ledger `9a41fb48db`, `B-477`) -- the page-rebuild verbs carry the
 input's trailer ``/ID`` first element and regenerate the second (ISO 32000-2
-section 14.4).
+section 14.4). An input without a usable ``/ID`` gets none (PDF-191).
 
 The seam: ``PypdfStructureWriter`` builds a fresh ``pypdf.PdfWriter()`` whose ``_ID``
 is ``None``, so ``rotate``, ``extract``, ``delete``, ``reorder``, ``merge``,
@@ -10,9 +10,10 @@ E2 census at ``251fcfd``, re-driven at the landing base ``df5c112``.
 
 Every assertion reads the written file's trailer with pikepdf and compares whole
 values (bytes, tuples, lists), never ``in`` (``SWEEP_1_CEILING`` stays 79). No
-assertion reads host-tool wording. ``ID[1]`` is never compared for a qpdf-written
-output (qpdf re-rolls it); nothing here depends on wall-clock time, CPU count,
-file order or locale.
+assertion reads host-tool wording. ``ID[1]`` is never expected to have a given value in a
+qpdf-written output (qpdf re-rolls it). Nothing here depends on CPU count, file order or
+locale, and only ``test_pdf191_no_identifier_repeats_between_two_seconds`` needs the clock:
+it sleeps past the second in which its first round ended.
 """
 
 from __future__ import annotations
@@ -22,11 +23,13 @@ import io
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Final
 
 import pikepdf
 import pypdf
+import pypdfium2
 import pytest
 from pypdf.generic import (
     ArrayObject,
@@ -364,6 +367,21 @@ def _check_valid(path: Path) -> None:
         assert pdf.check_pdf_syntax() == []
 
 
+def _check_valid_without_id(path: Path) -> None:
+    """PDF-191: no /ID, no syntax findings, and pdfium opens every page."""
+    assert read_id(path) is None
+    with pikepdf.open(path) as pdf:
+        assert pdf.check_pdf_syntax() == []
+        count = len(pdf.pages)
+    document = pypdfium2.PdfDocument(path)
+    try:
+        assert [document[index].get_size()[0] > 0 for index in range(len(document))] == (
+            [True] * count
+        )
+    finally:
+        document.close()
+
+
 def _encrypted_flags(password: str) -> list[str]:
     return ["--allow-decrypted-output", "--password-file", "pw"]
 
@@ -425,21 +443,17 @@ def test_ac1_encrypted_input_carries_id_zero_and_regenerates_id_one(
 
 
 # --------------------------------------------------------------------------- #
-# AC2 -- an input without /ID gets a minted pair
+# AC2 -- an input without /ID gets none (PDF-191; PDF-183 minted a pair here)
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("leaf", _leaf_params())
-def test_ac2_input_without_id_gets_a_minted_pair(cell_factory: Any, leaf: str) -> None:
+def test_ac2_input_without_id_gets_no_id(cell_factory: Any, leaf: str) -> None:
     cell = cell_factory("noid")
     result = _run_leaf(cell, leaf)
     assert result.returncode == 0, result.stderr
     for output in cell.outputs(leaf):
-        ident = read_id(output)
-        assert ident is not None
-        assert len(ident) == 2
-        assert ident[0] == ident[1]
-        _check_valid(output)
+        _check_valid_without_id(output)
 
 
 # --------------------------------------------------------------------------- #
@@ -459,13 +473,12 @@ def test_ac3_merge_first_input_donates_the_identifier(
     result = _run_leaf(cell, "merge")
     assert result.returncode == 0, result.stderr
     ident = read_id(cell.dir / "out.pdf")
-    assert ident is not None
     if carried:
+        assert ident is not None
         assert ident[0] == ID_A
         assert ident[1] != ident[0]
     else:
-        assert ident[0] == ident[1]
-        assert ident[0] != ID_A
+        assert ident is None
 
 
 # --------------------------------------------------------------------------- #
@@ -621,16 +634,12 @@ def test_ac8_layer_buffer_gets_no_id(fx: dict[str, Path]) -> None:
 
 
 @pytest.mark.parametrize("name", ["one-element", "integers", "empty-array", "name", "empty-id0"])
-def test_ac9_malformed_id_is_minted(cell_factory: Any, fx: dict[str, Path], name: str) -> None:
+def test_ac9_malformed_id_is_left_out(cell_factory: Any, fx: dict[str, Path], name: str) -> None:
     cell = cell_factory("direct")
     cell.stage("in.pdf", fx[f"bad-{name}"])
     result = _run_leaf(cell, "extract")
     assert result.returncode == 0, result.stderr
-    output = cell.dir / "out.pdf"
-    ident = read_id(output)
-    assert ident is not None
-    assert ident[0] == ident[1]
-    _check_valid(output)
+    _check_valid_without_id(cell.dir / "out.pdf")
 
 
 def test_ac9_short_id_zero_is_carried(cell_factory: Any, fx: dict[str, Path]) -> None:
@@ -726,3 +735,70 @@ def test_ac11_encrypted_input_writes_unencrypted_output(
             "packet to its output"
         )
     assert json.loads(result.stdout)["warnings"] == expected
+
+
+# --------------------------------------------------------------------------- #
+# PDF-191 -- an input without /ID gets no identifier that repeats
+# --------------------------------------------------------------------------- #
+
+#: qpdf writes these outputs and adds an /ID when it finds none
+_QPDF_WRITTEN: Final[dict[str, tuple[str, ...]]] = {
+    "compress": ("compress", "in.pdf"),
+    "downsample": ("compress", "in.pdf", "--images", "downsample", "--image-dpi", "20"),
+    "recompress": ("compress", "in.pdf", "--images", "recompress"),
+    "repair": ("repair", "in.pdf"),
+    "linearize": ("linearize", "in.pdf"),
+}
+
+
+def _encrypted_by_four(cell: Cell, plain: Path) -> dict[str, tuple[bytes, ...] | None]:
+    """The /ID, readable without a password, after each way to encrypt ``plain``."""
+    keys = ("--user-password-file", "pw", "--owner-password-file", "pw")
+    for name, extra in (("encrypt", ()), ("encrypt --legacy", ("--legacy",))):
+        result = cell.run("encrypt", str(plain), *extra, *keys, "-O", f"{name}.pdf")
+        assert result.returncode == 0, result.stderr
+    with pikepdf.open(plain) as pdf:
+        pdf.save(
+            cell.dir / "pikepdf.pdf",
+            encryption=pikepdf.Encryption(user=PASSWORD, owner=PASSWORD, R=6),
+        )
+    writer = pypdf.PdfWriter(clone_from=str(plain))
+    writer.encrypt(PASSWORD, PASSWORD, algorithm="RC4-128")
+    writer.write(cell.dir / "pypdf.pdf")
+    names = ("encrypt", "encrypt --legacy", "pikepdf", "pypdf")
+    return {name: read_id(cell.dir / f"{name}.pdf", PASSWORD) for name in names}
+
+
+def test_pdf191_no_identifier_repeats_between_two_seconds(
+    cell_factory: Any, fx: dict[str, Path]
+) -> None:
+    """An identifier that the same document gives again could confirm a guess about it."""
+    writer = pypdf.PdfWriter()
+    writer.append(pypdf.PdfReader(str(fx["image"])))  # `append` leaves its /ID behind
+    rounds: list[dict[str, tuple[bytes, ...] | None]] = []
+    extracted: list[bytes] = []
+    for number in range(2):
+        if number:
+            time.sleep(1.1)  # the two rounds must not share a second
+        cell = cell_factory("noid", password=PASSWORD)
+        writer.write(cell.dir / "in.pdf")
+        assert read_id(cell.dir / "in.pdf") is None
+        for name, argv in _QPDF_WRITTEN.items():
+            result = cell.run(*argv, "-O", f"{name}.pdf")
+            assert result.returncode == 0, result.stderr
+        found = {name: read_id(cell.dir / f"{name}.pdf") for name in _QPDF_WRITTEN}
+        result = cell.run("extract", "in.pdf", "--pages", "1", "-O", "out.pdf")
+        assert result.returncode == 0, result.stderr
+        extracted.append((cell.dir / "out.pdf").read_bytes())
+        rounds.append({**found, **_encrypted_by_four(cell, cell.dir / "out.pdf")})
+    assert [{len(ident or ()) for ident in found.values()} for found in rounds] == [{2}, {2}]
+    first, second = rounds
+    assert {name for name in first if set(first[name] or ()) & set(second[name] or ())} == set()
+    assert extracted[0] == extracted[1], "the same input must give the same bytes"
+
+
+def test_pdf191_meta_set_adds_no_id(cell_factory: Any) -> None:
+    cell = cell_factory("noid")
+    result = cell.run("meta", "set", "in.pdf", "--title", "T", "-O", "out.pdf")
+    assert result.returncode == 0, result.stderr
+    assert read_id(cell.dir / "out.pdf") is None

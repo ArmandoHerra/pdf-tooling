@@ -1003,7 +1003,7 @@ def _donor_id_array(reader: Any) -> Any:
     else:
         id0 = bytes(first)
     if not id0:
-        return None  # a zero-length ID[0] is unusable: mint, like every other malformed shape
+        return None  # a zero-length ID[0] is unusable, like every other malformed shape
     return ArrayObject([ByteStringObject(id0), ByteStringObject(id0)])
 
 
@@ -1023,15 +1023,15 @@ def _content_checksum(writer: Any) -> Any:
 
 def _finish_identifiers(writer: Any) -> None:
     """PDF-183 (ISO 32000-2 section 14.4): keep ID[0], set ID[1] to the content
-    checksum (`_content_checksum`, deterministic). With no carried ID it mints
-    ID[0] == ID[1], a file first written."""
+    checksum (`_content_checksum`, deterministic). With no carried ID the output
+    gets none (PDF-191): encryption keeps ID[0] readable, so a checksum there
+    would let anyone test guesses about the plain content."""
     from pypdf.generic import ArrayObject
 
-    checksum = _content_checksum(writer)
     slot = _file_ids_attr(writer)
     current = getattr(writer, slot)
-    first = current[0] if current else checksum
-    setattr(writer, slot, ArrayObject((first, checksum)))
+    if current:
+        setattr(writer, slot, ArrayObject((current[0], _content_checksum(writer))))
 
 
 class PypdfStructureAdapter:
