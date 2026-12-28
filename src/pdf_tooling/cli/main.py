@@ -355,6 +355,12 @@ def _terminate(error: PdfToolingError, pointer: str | None) -> NoReturn:
     raise SystemExit(error.exit_code) from None
 
 
+#: pypdf 7.2.0 needs a few more levels of calls than pypdf 6 did, so a deeply nested file, or one
+#: whose pages link to each other, that 1.5.0 could just read would fail. Not more than needed:
+#: with 50, pypdf reads pages that pikepdf then leaves out of the output (`B-651`).
+_EXTRA_CALLS: Final[int] = 20
+
+
 def main() -> None:
     """Console-script entry point for ``pdftooling``, ``pdf-tooling`` and ``python -m``.
 
@@ -381,7 +387,11 @@ def main() -> None:
     matrix pins the whole range, and its planted-defect control asserts
     exactly which codes ride the return value -- so a later verb moving onto
     that path is a red rather than a widening.
+
+    PDF-190: the whole command runs with ``_EXTRA_CALLS`` more levels of calls.
     """
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(before + _EXTRA_CALLS)
     try:
         returned = app(prog_name=PROG_NAME, standalone_mode=False)
     except PdfToolingError as error:
@@ -399,6 +409,8 @@ def main() -> None:
         # one into a tidy usage error is exactly what this module's own header
         # forbids: it is a signal, not a UX.
         raise
+    finally:
+        sys.setrecursionlimit(before)
     raise SystemExit(returned if isinstance(returned, int) else OK)
 
 
