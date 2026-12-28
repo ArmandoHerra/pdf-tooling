@@ -403,6 +403,42 @@ _PDF_112_RATIFICATION: Final[_GatingRatification] = _GatingRatification(
     ),
 )
 
+#: PDF-138's mapping, spelled once more so that PDF-193 can start from it. Its record stays as is.
+_PDF_138_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
+    {
+        **_PDF_112_RATIFICATION.ceilings,
+        "tests/integration/test_pdf138_overlong_output_component.py": 2,
+    }
+)
+
+_PDF_193_RATIFICATION: Final[_GatingRatification] = _GatingRatification(
+    date="2026-12-27",
+    spec="PDF-193",
+    direction="up",
+    ruling="X-1583",
+    ceilings=MappingProxyType(
+        {
+            **_PDF_138_CEILINGS,
+            "tests/integration/test_pdf193_stamp_notes_and_shared_lists.py": 1,
+        }
+    ),
+    reason=(
+        "X-1583: `ocr` reads every page before it looks for its engine, and refuses a page "
+        "whose list of drawings would be lost. The key "
+        "tests/integration/test_pdf193_stamp_notes_and_shared_lists.py enters at 1 and no "
+        "other key moves. "
+        "MEASURED with and without `tesseract` on PATH (a stand-in; the host has no real "
+        "one): the refusal is exit 1 and the same 177 bytes, for the run and for its "
+        "preview. The same command on a sound page without words ends in exit 3, "
+        "engine_missing, when no engine is there. So the engine's absence can be reached, "
+        "and the refusal comes first. "
+        "A `@pytest.mark.requires(...)` would be a FALSE declaration and would DELETE the "
+        "test in the CI job without engines. "
+        "+1 AND NO MORE: the kinds of file, the choices of pages and both modes stay in one "
+        "test without parameters."
+    ),
+)
+
 ENGINE_GATING_LEDGER: Final[tuple[_GatingRatification, ...]] = (
     _PDF_82_GENESIS,
     _PDF_84_RATIFICATION,
@@ -487,6 +523,7 @@ ENGINE_GATING_LEDGER: Final[tuple[_GatingRatification, ...]] = (
             "cost more and is not authorized by X-1117."
         ),
     ),
+    _PDF_193_RATIFICATION,
 )
 
 #: The LIVE ceiling: the newest record's mapping, and nothing else.
