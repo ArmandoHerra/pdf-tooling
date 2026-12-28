@@ -22,13 +22,14 @@ plan names for `compress`.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import io
 import logging
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, BinaryIO, Final
 
@@ -423,6 +424,8 @@ def _reader_class() -> type[PdfReader]:
         #: Set when an object stream could not be read, or an object is nested too deeply. A report
         #: may have swallowed the error.
         disordered: PdfReadError | None = None
+        #: Set while pages are copied (PDF-192): what to read in place of an object.
+        as_copied: Callable[[int, Any], Any] | None = None
 
         def __init__(self, stream: str | Path | IO[bytes]) -> None:
             entries = _EntryLimit(entry_limit)
@@ -480,7 +483,43 @@ def _reader_class() -> type[PdfReader]:
                             f"the file is damaged, and object {number} could not be read; "
                             + _REPAIR_FIRST
                         )
-            return found
+            if self.as_copied is None:
+                return found
+            return self.as_copied(getattr(indirect_reference, "idnum", indirect_reference), found)
+
+        @functools.cached_property
+        def page_objects(self) -> frozenset[int]:
+            """The object numbers of the pages in the page tree.
+
+            In a damaged file, the tree can name a font, or the content of a page. That is no page.
+            """
+            return frozenset(
+                page.indirect_reference.idnum
+                for page in self.pages
+                if page.indirect_reference is not None
+                and (
+                    _resolved(page, "/Type") == "/Page" or "/Parent" in page or "/Contents" in page
+                )
+            )
+
+        @functools.cached_property
+        def listed_notes(self) -> tuple[frozenset[int], frozenset[int]] | None:
+            """The object numbers in the ``/Annots`` of all pages, and in ``/Popup`` of these notes.
+
+            None if a list cannot be read.
+            """
+            listed: set[int] = set()
+            popups: set[int] = set()
+            try:
+                for page in self.pages:
+                    if "/Annots" in page:
+                        numbers, notes = _listed([page.raw_get("/Annots")])
+                        listed |= numbers
+                        found = [note.raw_get("/Popup") for note in notes if "/Popup" in note]
+                        popups |= {each.idnum for each in found if hasattr(each, "idnum")}
+            except Exception:  # damaged: whoever copies this page gets the error
+                return None
+            return frozenset(listed), frozenset(popups)
 
     return CheckedReader
 
@@ -977,6 +1016,237 @@ def _drop_unreachable(writer: Any) -> None:
     for index, obj in enumerate(objects):
         if obj is not None and index + 1 not in keep and id(obj) not in pinned:
             objects[index] = None
+
+
+#: ``/Type`` of the objects that are pages, or that belong to the document and not to a page.
+_NOT_PART_OF_A_PAGE: Final[frozenset[str]] = frozenset(
+    ("/Catalog", "/Outlines", "/Pages", "/Template", "/Thread", "/Bead")
+    + ("/StructTreeRoot", "/StructElem", "/MCR", "/OBJR", "/DPart", "/DPartRoot")
+)
+#: ``/Type /Page`` is a page only with one of these.
+_IN_A_PAGE: Final[frozenset[str]] = frozenset(
+    ("/Parent", "/Contents", "/MediaBox", "/Resources", "/Annots")
+)
+_FIELD_TYPES: Final = ("/Btn", "/Tx", "/Ch", "/Sig")
+
+
+def _listed(waiting: list[Any]) -> tuple[set[int], list[Any]]:
+    """The object numbers in lists such as ``/Annots``, and the dictionaries that they lead to."""
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
+
+    numbers: set[int] = set()
+    entries = []
+    while waiting:
+        entry = waiting.pop()
+        if isinstance(entry, IndirectObject):
+            if entry.idnum in numbers:
+                continue
+            numbers.add(entry.idnum)
+            entry = entry.get_object()
+        if isinstance(entry, ArrayObject):
+            waiting += entry
+        elif isinstance(entry, DictionaryObject):
+            entries.append(entry)
+    return numbers, entries
+
+
+@contextlib.contextmanager
+def _only_pages(reader: Any, page_numbers: Sequence[int], *, info: bool = False) -> Iterator[None]:
+    """While this is open, ``reader`` reads the pages not in ``page_numbers`` as null (PDF-192).
+
+    A page can refer to any object: a link to its target page, a reply to the note it answers. The
+    copy of the pages ends there. If all pages are picked, only the pages themselves read as null:
+    `add_page` copies each on its own. Otherwise, so do a note, a form field and the like that are
+    part of another page, and what is part of the document: its structure, or an article.
+    ``/Type`` is optional in most of these objects, so each kind is also known by entries that only
+    it has. Their values are looked at too, because the names in ``/Resources`` and ``/AP`` can be
+    any words. ``info`` is for copying ``/Info``, whose entries can look like anything: there, only
+    the types and the lists of the pages count.
+    """
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        IndirectObject,
+        NameObject,
+        NullObject,
+        StreamObject,
+    )
+
+    def numbers_in(node: Any, *keys: str) -> set[int]:
+        # What a page inherits, pypdf has put into it as the object itself, with its reference.
+        values = [node.raw_get(key) for key in keys if key in node]
+        references = [getattr(value, "indirect_reference", None) for value in values]
+        return {reference.idnum for reference in references if reference is not None}
+
+    #: What pypdf reads as a dictionary without a check. In place of these comes an empty one.
+    dictionaries: set[int] = set()
+    waiting = []
+    #: What the place alone shows to be the pages' own, whatever it looks like.
+    own: set[int] = set()
+    pages = [reader.pages[number - 1] for number in page_numbers]
+    for page in pages:
+        waiting += [page.raw_get(key) for key in ("/Annots", "/B", "/DPart") if key in page]
+        resources = _resolved(page, "/Resources")
+        dictionaries |= numbers_in(page, "/Resources")
+        if isinstance(resources, DictionaryObject):
+            dictionaries |= numbers_in(resources, *resources)
+            properties = _resolved(resources, "/Properties")
+            if isinstance(properties, DictionaryObject):  # of marked content: any entries
+                own |= numbers_in(properties, *properties)
+    listed, notes = _listed(waiting)
+    own |= listed
+    own_popups: set[int] = set()
+    for note in notes:
+        dictionaries |= numbers_in(note, "/A", "/Popup")
+        own_popups |= numbers_in(note, "/Popup")
+    in_lists, popups = reader.listed_notes or (frozenset(), frozenset())
+    #: What the notes of the document have in their lists. A window counts where its note is.
+    listed_notes = in_lists | (popups - own_popups)
+    picked = {page.indirect_reference.idnum for page in pages if page.indirect_reference}
+    all_pages = len(set(page_numbers)) == len(reader.pages)
+    shown: dict[int, bool] = {}
+    unread: list[Exception] = []
+
+    def has(entries: Any, **kinds: Any) -> bool:
+        return all(isinstance(_resolved(entries, f"/{key}"), kind) for key, kind in kinds.items())
+
+    def type_of(node: Any) -> str:
+        kind = _resolved(node, "/Type") if isinstance(node, DictionaryObject) else None
+        return kind if isinstance(kind, NameObject) else ""  # not text, as `/Info` can have
+
+    def first_of(values: Any) -> Any:
+        """The first element of a list. Like any value, it can be an object of its own."""
+        try:
+            return values[0].get_object() if isinstance(values, ArrayObject) and values else None
+        except Exception as error:  # damaged: raised if the list is copied, as it is read then
+            unread.append(error)
+            return None
+
+    def has_box(entries: Any, key: str) -> bool:
+        """Whether ``key`` is a rectangle. A colour space is a list too, but starts with a name."""
+        box = _resolved(entries, key) if isinstance(entries, DictionaryObject) else None
+        return isinstance(first_of(box), (int, float))
+
+    def in_article(node: Any) -> bool:
+        return has(node, N=DictionaryObject, V=DictionaryObject) and has_box(node, "/R")
+
+    def is_field(node: Any) -> bool:
+        """Whether this is a form field. A field can have its ``/FT`` from its parent."""
+        named, below = has(node, T=(str, bytes)), has(node, Parent=DictionaryObject)
+        several = has(node, Kids=ArrayObject)
+        if has(node, FT=NameObject) and node["/FT"] in _FIELD_TYPES:
+            return True
+        return (named and several) or (below and (named or several))
+
+    def below(field: Any) -> set[int]:
+        """The numbers of all parts of a form field, down to one that a page shows."""
+        parts: set[int] = set()
+        fields = [field]
+        while fields and parts.isdisjoint(own):
+            kids = _resolved(fields.pop(), "/Kids")
+            for kid in kids if isinstance(kids, ArrayObject) else ():
+                if isinstance(kid, IndirectObject) and kid.idnum not in parts:
+                    parts.add(kid.idnum)
+                    node = kid.get_object()
+                    fields += [node] if isinstance(node, DictionaryObject) else []
+        return parts
+
+    def is_shown(number: int, field: Any) -> bool:
+        """Whether one of the pages shows ``field``, a form field that is no annotation itself."""
+        if number not in shown:
+            shown[number] = not below(field).isdisjoint(own)
+        return shown[number]
+
+    def of_another_page(number: int, note: Any) -> bool:
+        """Whether an annotation that no picked page lists can belong to another page."""
+        if number in listed_notes:
+            return True
+        if isinstance(_resolved(note, "/P"), DictionaryObject):
+            return numbers_in(note, "/P").isdisjoint(picked)
+        kind = _resolved(note, "/Subtype")
+        holder = _resolved(note, "/Parent") if kind == "/Popup" else None
+        if isinstance(holder, DictionaryObject):  # the annotation that this is the window of
+            above = numbers_in(note, "/Parent")
+            if not above or _resolved(holder, "/Subtype") == "/Popup":
+                return number not in own_popups
+            return any(left_out(each, holder) for each in above)
+        return reader.listed_notes is None or kind not in ("/Screen", "/Popup")
+
+    def of_a_field_there(field: Any) -> bool:
+        """Whether another page lists a part of this form field, and no picked page does."""
+        parts = below(field) if is_field(field) else set()
+        return parts.isdisjoint(own) and not parts.isdisjoint(listed_notes)
+
+    def left_out(number: int, node: Any) -> bool:
+        if number in reader.page_objects:
+            return True  # a page that is copied is not read here
+        if all_pages or number in own or not isinstance(node, DictionaryObject):
+            return False
+        if isinstance(node, StreamObject):
+            return False
+        kind = type_of(node)
+        if kind == "/Page":  # also the type of an artifact, in the properties of marked content
+            return not _IN_A_PAGE.isdisjoint(node)
+        if info:
+            on_a_page = not numbers_in(node, "/P").isdisjoint(reader.page_objects)
+            noted = kind == "/Annot" or (on_a_page and has_box(node, "/Rect"))
+            noted = noted or number in listed_notes
+            by_type = kind in _NOT_PART_OF_A_PAGE or has_box(node, "/MediaBox")
+            return by_type or (of_another_page(number, node) if noted else of_a_field_there(node))
+        if kind in _NOT_PART_OF_A_PAGE:
+            return True
+        if in_article(node) or (has(node, F=DictionaryObject) and in_article(node["/F"])):
+            return True
+        if has_box(node, "/MediaBox") or has(node, Kids=ArrayObject, Count=int):
+            return True  # a page or a part of the page tree
+        if kind == "/Annot" or (has_box(node, "/Rect") and has(node, Subtype=NameObject)):
+            return of_another_page(number, node)
+        if is_field(node):
+            return not is_shown(number, node)
+        above = _resolved(node, "/P")
+        if has(node, S=NameObject, P=DictionaryObject) and "/K" in above:
+            # A part of the structure. The settings of a video have a `/K` too, which is a number.
+            return has(above, S=NameObject) or not has(above, K=int)
+        groups = _resolved(node, "/DParts")
+        if isinstance(first_of(groups), ArrayObject):
+            return True  # a part of the document that has parts. A colour space starts with a name
+        # A part of the structure names its page in `/Pg`, a part of the document in `/Start`.
+        return not numbers_in(node, "/Pg", "/Start").isdisjoint(reader.page_objects)
+
+    def as_copied(number: int, node: Any) -> Any:
+        reader.as_copied = None  # the questions above are about the objects as they are
+        unread.clear()
+        try:
+            if not left_out(number, node):
+                if unread:
+                    raise unread[0]
+                return node
+            nothing = DictionaryObject() if number in dictionaries else NullObject()
+            # With the reference of the object, pypdf copies it once.
+            nothing.indirect_reference = IndirectObject(number, 0, reader)
+            return nothing
+        finally:
+            reader.as_copied = as_copied
+
+    inherited = []
+    own_info = reader.trailer.get("/Info") if info else None  # raw
+    if isinstance(own_info, IndirectObject):
+        node = own_info.get_object()
+        if not has_box(node, "/Rect") and type_of(node) not in _NOT_PART_OF_A_PAGE:
+            own.add(own_info.idnum)
+    reader.as_copied = as_copied
+    try:
+        for page in pages:
+            numbers = numbers_in(page, "/Resources")
+            resources = page.raw_get("/Resources") if numbers else None
+            if isinstance(resources, DictionaryObject):  # the object itself, so not read again
+                inherited.append((page, resources))
+                page[NameObject("/Resources")] = as_copied(min(numbers), resources)
+        yield
+    finally:
+        reader.as_copied = None
+        for page, resources in reversed(inherited):
+            page[NameObject("/Resources")] = resources
 
 
 def _donor_id_array(reader: Any) -> Any:
@@ -1916,20 +2186,27 @@ class PypdfStructureWriter:
         self._writer = PdfWriter()
         self._carry_metadata = carry_metadata
         self._donor: PypdfOpenDocument | None = None
+        self._donor_pages: Sequence[int] = ()
+        self._appended: list[PypdfOpenDocument] = []
 
     def append_pages(self, document: PypdfOpenDocument, page_numbers: Sequence[int]) -> None:
         from pypdf.errors import PdfReadError
 
         reader = document._open_reader  # same adapter's own internal pair
+        if any(document is each for each in self._appended):
+            # pypdf would use its copies again, which are made for the pages of the first call.
+            raise ValueError("append all pages of a document in one call")
+        self._appended.append(document)
         if self._donor is None:
             self._donor = document  # PDF-116 D2: the first document appended donates
-        for number in page_numbers:
-            try:
-                self._writer.add_page(reader.pages[number - 1])
-            except PdfReadError as error:  # PDF-190: such as disordered offsets
-                raise FailureError(
-                    f"could not read PDF: {error}", path=str(document._path)
-                ) from error
+            self._donor_pages = tuple(page_numbers)
+        try:
+            pages = [reader.pages[number - 1] for number in page_numbers]
+            with _only_pages(reader, page_numbers):
+                for page in pages:
+                    self._writer.add_page(page)
+        except PdfReadError as error:  # PDF-190: such as disordered offsets
+            raise FailureError(f"could not read PDF: {error}", path=str(document._path)) from error
 
     def add_outline_entry(self, title: str, page_number: int) -> None:
         self._writer.add_outline_item(title=title, page_number=page_number - 1)
@@ -1975,12 +2252,13 @@ class PypdfStructureWriter:
         reader = donor._open_reader
         packet = donor._true_xmp_packet()
         writer = self._writer
-        info = reader.trailer.get("/Info")
-        info = None if info is None else info.get_object()
-        if isinstance(info, DictionaryObject):
-            writer._info = info.clone(writer)  # noqa: SLF001 -- PDF-116 D3 exact clone
-        else:
-            writer._info = None  # noqa: SLF001 -- PDF-116 D3: no /Info the source never had
+        with _only_pages(reader, self._donor_pages, info=True):  # an entry can name a page too
+            info = reader.trailer.get("/Info")
+            info = None if info is None else info.get_object()
+            if isinstance(info, DictionaryObject):
+                writer._info = info.clone(writer)  # noqa: SLF001 -- PDF-116 D3 exact clone
+            else:
+                writer._info = None  # noqa: SLF001 -- PDF-116 D3: no /Info the source never had
         if packet is not None:
             stream = DecodedStreamObject()
             stream.set_data(packet)
