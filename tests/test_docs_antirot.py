@@ -5364,6 +5364,8 @@ MIGRATION_HEADING_1_2 = "## Upgrading to 1.2\n"
 MIGRATION_HEADING_1_3 = "## Upgrading to 1.3\n"
 MIGRATION_HEADING_1_3_1 = "## Upgrading to 1.3.1\n"
 MIGRATION_HEADING_1_4 = "## Upgrading to 1.4\n"
+MIGRATION_HEADING_1_5 = "## Upgrading to 1.5\n"
+MIGRATION_HEADING_1_6 = "## Upgrading to 1.6\n"
 RENDER_BUDGET_HEADING = "## Render budget"
 
 
@@ -6280,3 +6282,50 @@ def test_the_1_4_derivation_arm_reddens_on_a_stale_stamp_and_on_an_unstamped_edi
         scratch(prose + " More.", ("abcdef0", "2026-01-01")), heading, record
     )
     assert any("prose hashes" in c for c in edited), edited
+
+
+# PDF-188 (B-621, B-603)
+#: PDF-188. Same contract as `UPGRADING_1_4_DERIVATION`, for the 1.6 section.
+UPGRADING_1_6_DERIVATION: Final[tuple[str, str, str]] = (
+    "43d341b",
+    "2026-12-31",
+    "70d1166fe27d81b06930f34f241b2b3f1a25728cebb56b1c17161c9d5e0e1102",
+)
+#: True on the day a release is cut and false from the day it ships.
+FALSE_AFTER_RELEASE: Final[str] = "are on `main`"
+
+
+def test_the_1_6_section_exists_ordered_and_commit_anchored() -> None:
+    text = read("README.md")
+    assert text.count(MIGRATION_HEADING_1_6) == 1
+    after = text.split(MIGRATION_HEADING_1_6, 1)[1]
+    next_heading = after.split("\n## ", 1)[1].split("\n", 1)[0] + "\n"
+    assert "## " + next_heading == MIGRATION_HEADING_1_5, (
+        "## Upgrading to 1.6 must sit directly above ## Upgrading to 1.5"
+    )
+    body = _section_body_after(text, MIGRATION_HEADING_1_6).rstrip()
+    assert PROVENANCE_PATTERN.search(body), "the 1.6 section does not end with a provenance line"
+    assert MIGRATION_BOUNDING_SENTENCE_ANCHOR in body
+
+
+def test_the_1_6_section_matches_its_derivation_record() -> None:
+    complaints = derivation_complaints(
+        read("README.md"), MIGRATION_HEADING_1_6, UPGRADING_1_6_DERIVATION
+    )
+    assert complaints == [], "\n".join(complaints)
+
+
+@pytest.mark.parametrize(
+    ("heading", "release_sentence"),
+    [
+        (MIGRATION_HEADING_1_5, "These changes shipped in `1.5.0` on 2026-11-02."),
+        (MIGRATION_HEADING_1_6, "These changes ship in `1.6.0`."),
+    ],
+    ids=["1.5", "1.6"],
+)
+def test_the_release_sentence_is_true_before_and_after_the_release(
+    heading: str, release_sentence: str
+) -> None:
+    body = _section_body_after(read("README.md"), heading)
+    assert release_sentence in body, f"{heading.strip()} lost {release_sentence!r}"
+    assert FALSE_AFTER_RELEASE not in body, f"{heading.strip()} says its changes are on `main`"

@@ -82,7 +82,7 @@ Put each password on a line of its own file with an editor or a secrets manager,
 pdftooling --dry-run compress chapter1.pdf chapter2.pdf --out-dir small -o json | jq -r '.items[] | "\(.input) -> \(.output) ok=\(.ok)"'
 ```
 
-A dry run writes nothing and reports the exit code the real run would return.
+A dry run writes nothing and predicts the real run's exit code. On some damaged or unusual files that prediction can be wrong; see Exit codes.
 
 ## What exists today
 
@@ -214,6 +214,8 @@ Uniform across every verb.
 
 **The carve-out on code `0` for a supplied password, and its limit.** Whether a password can be *resolved* — a flag, an environment variable, a terminal to prompt at — is decidable from existence alone, so a preview predicts it: an encrypted operand with no password to resolve predicts `6` and exits `6`. Whether a resolved password is *correct* is decidable only by trying it, and a preview that tried it would have read the secret inside the planning path and published a right-or-wrong verdict into plans that land in CI artifacts — **a preview must not become an oracle.** So an encrypted document reached with a resolvable but wrong password predicts `0` and really exits `6`, wherever the preview plans without opening it. Every dry item that names a password source therefore also carries `password_verified` set to `false` in its `detail`, so the preview never reads as a verified success. The limit is exact: the carve-out covers a supplied password's correctness, and nothing else.
 
+**Damaged or unusual files.** Apart from those carve-outs, a preview can still answer a different code from the real run on some damaged or unusual files. The upgrade notes name known cases.
+
 ## Safety contract
 
 - `--dry-run` plans and reports; it writes nothing, anywhere.
@@ -283,7 +285,7 @@ The tokens spelled identically on both surfaces need no translation; the ones th
 
 ### What a write does not carry
 
-A verb that rebuilds or rewrites a document does not carry everything its input held, and it reports what it dropped instead of staying quiet.
+A verb that rebuilds or rewrites a document does not carry everything its input held. It warns about some of what it drops, such as the encryption, but not about everything: see **Dropped without a warning** below.
 
 Written unencrypted from an encrypted input: `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp`, `ocr`, `compress`, `repair`, `linearize`, `meta set`.
 
@@ -291,12 +293,23 @@ Each of those verbs refuses an encrypted input by default: the run exits with th
 
 Carry the input's /Info and XMP packet unchanged: `rotate`, `extract`, `delete`, `reorder`, `split`, `watermark`, `stamp`, `ocr`, `compress`, `repair`, `linearize`, `meta set`, `encrypt`, `decrypt`.
 
+The exception is `compress` with `--images downsample` or `--images recompress`: it drops both, without a warning.
+
 `merge` carries the first input's /Info and XMP packet; each other input whose metadata is not carried is named in a warning, and a later input that needs a password is reported as not checked. `split` carries them into every part. Nothing in them is rewritten: the producer entry, the dates and the XMP packet are the input's. To write an output without them, run `meta set --clear-all` on it.
+
+The trailer /ID is half carried. Each verb named in the previous list keeps the first element of the input's /ID, and `merge` keeps its first input's. All of them except `meta set` write a new second element, so an output can be matched to its input but not mistaken for it.
+
+**Dropped without a warning.** These commands exit `0` and do not say what the output lacks:
+
+- `rotate`, `extract`, `delete`, `reorder`, `split`, `merge`, `watermark`, `stamp` and `ocr` drop files attached to the document, tags (which screen readers use), the document language, page labels, layer settings, the document's own scripts, the opening page, view settings and output intents (which PDF/A needs). They also drop bookmarks; `merge` writes its own, see `--bookmarks`. The fields of a form stay on their pages, but programs may no longer treat them as a form. Links that use a name from a `/Dests` dictionary, an older way to store names, lead nowhere.
+- `compress` with `--images downsample` or `--images recompress` drops the title, the author and the rest of /Info, the XMP packet, attached files, tags, the document language, page labels, layer settings, the document's own scripts, the opening page, view settings and output intents. Bookmarks and forms stay.
+
+Without layer settings, a layer that was switched off becomes visible. If you need any of this, keep the original. `compress` without those modes, `repair`, `linearize`, `encrypt`, `decrypt`, and `meta set` without `--clear-all` keep all of it.
 
 `meta set --clear-all` empties the document-level /Info dictionary and removes the document-level XMP packet from the file: the output keeps no copy of either, referenced or not, and is written as a single revision. It leaves page-level XMP, /PieceInfo, annotation authors, embedded-file metadata and the trailer /ID in place, and `meta get` reports those. It cannot be combined with a field flag or `--clear-producer`: run it first, then set fields in a second run. Before 1.1.1, `--clear-all` unlinked the packet but left a copy of it in the file as an unreferenced object, which `meta get` and most tools do not show; a file cleared by an earlier version still holds that copy.
 
 
-`encrypt` and `decrypt` change encryption by design. With `--allow-decrypted-output`, an owner-only input needs no password for any of this; a password that is supplied must open it. Every drop is reported as a `warnings` entry and as a `warning:` line on stderr, and `--dry-run` predicts the same lines. Without `--allow-decrypted-output`, `--in-place` on an encrypted input leaves it untouched; with it, the ciphertext is replaced, and the `.bak` keeps it unless `--no-backup` is given.
+`encrypt` and `decrypt` change encryption by design. With `--allow-decrypted-output`, an owner-only input needs no password for any of this; a password that is supplied must open it. The encryption that is dropped, and in `merge` the metadata of the other inputs, is reported as a `warnings` entry and as a `warning:` line on stderr, and `--dry-run` predicts the same lines. Without `--allow-decrypted-output`, `--in-place` on an encrypted input leaves it untouched; with it, the ciphertext is replaced, and the `.bak` keeps it unless `--no-backup` is given.
 
 ### `--password-file` is global: honoured or refused, never silently ignored
 
@@ -324,19 +337,82 @@ A supplied password is checked even when the document would open without one: an
 6. The `soffice` child inherits the caller's environment (tracked as `B-427`).
 7. The settings were verified against LibreOffice 24.2.7.
 
+## Upgrading to 1.6
+
+A `1.5.x` invocation or script that relied on any of the following observes a different exit code, message or output at `1.6`. These changes ship in `1.6.0`.
+
+Find the commands you use in the first table. The second table lists damaged and unusual files that `1.6` refuses, and which commands refuse them.
+
+| Command | In 1.5.x | In 1.6 | What to do |
+|---|---|---|---|
+| `extract`, `delete`, `split`, and `merge` with picked pages | kept an article, a reading path from page to page, also when only some pages of its document were picked | keep an article only if every page of its document is picked | if you need the articles, keep the original |
+| `extract`, `delete`, `split`, `merge`, `rotate`, `reorder`, `watermark`, `stamp`, `ocr`, and `compress` with `--images downsample` or `--images recompress` | wrote no trailer `/ID`; `compress` with those modes replaced the input's `/ID` with an unrelated value | the output keeps the first element of the input's `/ID` (for `merge`, the first input's; for `split`, the same in every part) and gets a new second element. If the input has no `/ID`, nothing changes from `1.5.x` | re-record stored checksums of these outputs. A tool that groups files by the first `/ID` element now sees an output as a version of its input |
+| `stamp`, `watermark`, `ocr` | `stamp` could draw a note of the stamp page (such as a link or a stamp annotation) wrongly, give it a wrong link, leave it out, or add it more than once. These commands could change a page that was not chosen, if it shares its list of notes or its resources with a chosen page | each note of the stamp page is there once, with its own drawing, a web link leads to its own address, and only the chosen pages change. Some stamps therefore look different from `1.5.x` | if the stamp page has notes, or you used `--pages`, make the file again from the original and compare both files |
+| `watermark`, `stamp` | `--dry-run` did not mention selected pages that have no content, although the real run warned about them | the dry run gives the same `blank page(s) with no content stream: …` warning as the real run. It does not open an input that needs a password, so the warning is still missing there | allow the new entry if a script expects an empty `warnings` array |
+| `compress` with `--images downsample` or `--images recompress` | damaged some images and still exited `0`, for example `2-bit` and `4-bit` greyscale images, which came out black, and images with a soft mask of a different size, which lost their transparency | `2-bit` and `4-bit` images in `DeviceGray` keep their look. Images with such a soft mask are left as they are and counted in `images_skipped`. **Other kinds are still damaged,** see Known losses. A file with such images may shrink less, or grow | compress these files again from the originals, and look at the result. If an image is wrong, or the output is larger than the input, use `--images keep` |
+| `compress` with those modes, on a PDF that needs a password, with `--allow-decrypted-output` | ended in a Python traceback with exit `1`, even with the correct password | works with the correct password. Without a password, or with a wrong password, a run on that file alone exits `6`; in a batch it is a failed item, and the run exits `1` | expect `6` where a script took `1` to mean "password missing or wrong" |
+| `compress --dry-run` with those modes | did not decode the images, and could say `0` where the real run failed | runs the image pass in memory and gives the real run's exit code. It does not open an input that needs a password, and can still say `0` there | expect it to take about as long as the real image pass |
+| `meta get`, `info`, `merge --bookmarks preserve`, and `compress` with those modes | garbled some text that is stored as UTF-8: `meta get` and `info` in the document information, the others in bookmark titles with characters such as `漢字` | the text comes out as the input holds it | remove any workaround for the garbled text |
+| `encrypt` | printed the `--allow all` advice on most refused runs too, and a password file's notices twice if it held both passwords | a refused run does not print the advice, unless the password itself is rejected (exit `2`). Notices print once | read the exit code, not stderr |
+
+**Files that 1.6 refuses.** Some commands of `1.5.x` could read such files. Now the commands named here exit `1` with an error and write nothing, except that `split` can leave the parts it wrote before it met the damage. "Most commands" means `info`, `text`, `tables`, `rasterize`, `meta get`, `meta set`, `extract`, `delete`, `rotate`, `reorder`, `split`, `merge`, `watermark`, `stamp` (either input), `ocr`, and `compress` with `--images downsample` or `--images recompress`.
+
+| Kind of file | Refused by | What to do |
+|---|---|---|
+| damaged: an object stream has a damaged list of offsets | most commands. A command stops only if it needs a damaged part, so `--dry-run` or `info` can still exit `0` | run `repair` first, then check that its output still has its text. `repair` fails on some of these files. If the file needs a password, `repair` needs it too, and `--allow-decrypted-output` |
+| valid or damaged: the file has a second index (cross-reference table) for newer readers, and that index is over a size limit of pypdf | most commands, and their `--dry-run` | run `repair` first, then check its output, as above |
+| valid or damaged: lists or dictionaries nested about `490` levels deep or more | most commands, and their `--dry-run` | there is no way round this, and `repair` does not help. Some commands of `1.5.x` finished on such files, but could cut the nested part or lose a page's text with only a warning. We know of no program that writes such files |
+| valid: a very large image written inside the page content (over `18,750,000` pixels in colour, or `75,000,000` as a grey JPEG), or an image whose ICC colour profile gives its number of colours as a reference and names no alternate colour space, or names it by reference too | only `compress` with `--images downsample` or `--images recompress`, and its `--dry-run` | use `--images keep`, which is unchanged |
+| damaged: the trailer `/ID` is not a list | only `meta set`, also with `--dry-run` or `--clear-all` | run `repair` first |
+| valid or damaged: an author or other entry of the document information has to stay but cannot be copied. It is damaged, refers to itself, is a list of over `100,000` items, or is nested about `330` levels deep or more | only `meta set`, and its `--dry-run` | `--clear-all` still works. `repair` helps if the entry refers to itself, but not with the long list or the nesting |
+
+`repair`, `linearize`, `encrypt`, `decrypt`, `permissions`, and `compress` without those modes still accept many of the files that most commands refuse. **The file they write can lack some of the text, without an error,** in `1.5.x` too, so check the output. Given a password, some previews do not open the file, and can still say `0`. Other damaged PDFs that `1.5.x` read may also be refused, in the same way.
+
+**Known losses.** These runs exit `0` and give no error, so keep the original:
+
+- **An object number of more than `64` digits,** in a damaged file whose cross-reference table must be rebuilt. The object is missing from the output, or an older version of it comes back, and `info` can say that a page has no text. `repair`, `linearize`, `encrypt`, `decrypt`, and `compress` with `--images keep` lose it too, as they did in `1.5.x`. **For the other commands that write a PDF, the missing object is new in `1.6`:** `1.5.x` kept it, or exited `1`. An older version could come back in `1.5.x` too. Do not use `--no-backup` on such a file, and check the output.
+- **`compress` with `--images downsample` or `--images recompress` on a file that needs a password.** `1.5.x` ended in a traceback there. Now it works, but if the file's index is damaged, a page can be without its text. Compare the output with the original in a viewer.
+- **Some images, in `compress` with `--images downsample` or `--images recompress`,** in `1.5.x` too. `2-bit` and `4-bit` images can come out black, unless they are in `DeviceGray` or `DeviceRGB`, or use a palette of grey or RGB colours. `16-bit` images can come out as noise. Images in a spot colour or in `Lab`, or with a palette of such colours, can get wrong colours or come out black. Images with a palette of `CMYK`, `CalGray` or `CalRGB` colours, or with a palette that `/Decode` changes, can get wrong colours too. Images with a mask (`/Mask`) can lose their transparency. Some `JPEG 2000` images, and rare kinds of the others, can be damaged too. They are not counted in `images_skipped`. PNG pictures that img2pdf put into a PDF can be such images. Use `--images keep` for such files.
+- **Colours of images with a colour profile, in `compress` with `--images downsample` or `--images recompress`,** in `1.5.x` too. When such an image is re-encoded, its profile is dropped. With an sRGB profile, that alone hardly changes an `8-bit` image. With others, such as Adobe RGB, the colours can shift visibly, and nothing reports it. Images in `CalGray` or `CalRGB` can change their brightness in some viewers. Use `--images keep` for such files.
+- **Attached files, tags, bookmarks, forms and more,** in `1.5.x` too. Commands that build a new document around the pages, such as `rotate`, `merge` and `ocr`, drop parts of the input. So does `compress` with `--images downsample` or `--images recompress`, which also drops the title and the author. **What a write does not carry** lists them.
+
+**Check files you made with 1.5.** Some faults in `1.5.0` changed a file without a warning and exited `0`. They are fixed in `1.6.0`, but files already written stay as they are. `stamp`, `watermark` and `ocr` could remove the text of a page you did not select, or of a drawing, if it shared its content with the page they wrote on. `meta set` could lose the author or another entry, or put something else in its place, if the file stored that entry as a separate object. If you still have the originals, compare the text of every page, and the document information.
+
+**Errors in place of tracebacks.** These runs ended in a Python traceback with exit `1` and no JSON. Except where a line says otherwise, they still exit `1`, now with a `could not read PDF: …` error, so read the `error` object:
+
+- `extract`, `delete`, `split`, `merge`, `rotate`, `reorder`, `watermark` and `stamp` no longer end in a traceback on files with many pages that link to each other. They now exit `0`. `meta set` still refuses them.
+- `compress` with `--images downsample` or `--images recompress`, on: some files and images whose data is cut short; an image that decodes to nothing or has a width or height of `0`; an unknown filter; content over pypdf's limits on size or number of parts. A batch now goes on with its other files. If the file is only too large, use `--images keep`.
+- `compress` with those modes, on an image that needs a tool that is not installed: JBIG2 needs `jbig2dec`, and Brotli needs the `brotli` package. The PDF is not damaged. The error names what is missing: install it, or use `--images keep`.
+- `watermark`, `stamp` and `ocr`, on page content over the same limits. Their `--dry-run` does not read page content and still says `0`.
+- `text`, `tables`, `rasterize`, `merge`, `split`, `extract`, `delete`, `rotate`, `reorder`, `watermark` and `stamp` (either input), on a PDF that needs a password and has some kinds of damage to its page tree. `meta set` did so on a PDF whose catalog has no `/Pages`.
+- `stamp`, `watermark`, `ocr`, `rotate` and `info --pages-detail`, on some pages with a null list in their resources, such as `/XObject null`, or a list with a wrong generation number. A null list is valid, and these runs now exit `0`, as they do with a wrong number on `/ProcSet`. With a wrong number on another list, a `--dry-run` can still say `0`.
+- `meta set`, on an XMP packet that is stored as hex, ASCII85, LZW or RunLength. It now exits `0`, writes the other fields and leaves the XMP as it is. The real run warns about it; the dry run does not.
+
+This list covers only the cases it names. Some other damaged or unusual PDFs still end a command in a Python traceback with exit `1`. For `compress` with those `--images` modes this includes some valid images, for example, with `recompress`, an image with a side over `65,500` pixels. On such files `compress --dry-run` can now end that way too, where `1.5.x` said `planned`; the real run failed in `1.5.x` as well.
+
+**Security.** `1.6.0` closes `11` security advisories that pypdf's authors have published against `6.21.4`, the only pypdf version `1.5.0` can use. `CVE-2026-150312` and `CVE-2026-145085` are among them. Most are about a crafted PDF that makes the library use a lot of memory. **`1.6.0` does not fix every known issue.** `compress --images downsample` and `compress --images recompress` still read every image size that `1.5.0` read, so GHSA-rfv5-695j-j993, GHSA-g7p9-v9rc-c6rj and `CVE-2026-137549` stay open there. On 2026-12-30, pypdf also listed these, which are fixed only in later versions that `1.6.0` does not accept: GHSA-q6rc-4jr6-xr5p, GHSA-qhwx-25gm-r8w7, GHSA-cqgj-xrgp-fjxw, GHSA-897p-rv66-3vvf, GHSA-rvrg-hgq3-7xhv, GHSA-rv89-cpj4-746j and GHSA-m4fq-qgr7-wgc4. `1.5.0` has all of these open issues too, except GHSA-m4fq-qgr7-wgc4, which is new in pypdf `7.2.0`. All are about large memory usage. If you process PDFs from people you do not trust, run the tool with a limit on memory and time. pypdf's current list: https://github.com/py-pdf/pypdf/security/advisories
+
+**Requirements.** `1.6.0` requires `pypdf[crypto]>=7.2.0,<7.3`; `1.5.0` allowed `>=6.21.4,<7`. It also requires `typer>=0.12,<0.29`; `1.5.0` allowed `>=0.12,<1`. If `1.5.0` was installed with typer `0.29` or later, the wording of exit `2` errors for an invalid option value changes, including `error.message` in the JSON output; the exit code does not. An environment that pins `pypdf<7` or `typer>=0.29` cannot also install `1.6.0`: change the pin, or install pdf-tooling in an environment of its own.
+
+`schema_version` stays `1`, the published exit-code table is unchanged (the runs above answer codes the table already lists), and no verb or flag was removed. The test-only, CI-only and website-only changes in this release have no script-observable effect.
+
+Re-derived at `43d341b` on `2026-12-31`.
+
 ## Upgrading to 1.5
 
-A `1.4.x` invocation or script that relied on any of the following observes a different exit code, message or output at `1.5`. These changes are on `main` and ship in `1.5.0`.
+A `1.4.x` invocation or script that relied on any of the following observes a different exit code, message or output at `1.5`. These changes shipped in `1.5.0` on 2026-11-02.
 
 | In 1.4.x | In 1.5 | What to change |
 |---|---|---|
-| `--dry-run` of `compress`, `linearize`, `watermark`, `stamp` and `meta set` on a damaged PDF said `planned` and exited `0`, with or without a password; `stamp --dry-run` also exited `0` for a `--from` file the real run refuses | the dry run reads the document in memory with the verb's own engine and answers the real run's error and exit code: `1` for a damaged input, and for `stamp` a `--from` that is encrypted with no password answers `6` and a damaged `--from` answers `1`, naming `--from` and checked before the main input. Nothing is written. A supplied password is still never tested by a preview, so an encrypted input with a wrong password still predicts `0` (`password_verified: false`) | a script that treated a dry-run `0` as "this input is fine" should now expect `1` (or `6` for the `--from` case); a dry run of `linearize` or `compress` now costs about what the real run's read costs |
+| `--dry-run` of `compress` (except with `--images downsample` or `--images recompress`), `linearize`, `watermark`, `stamp` and `meta set` on a damaged PDF said `planned` and exited `0`, with or without a password; `stamp --dry-run` also exited `0` for a `--from` file the real run refuses | the dry run reads the document in memory with the verb's own engine and answers with an error instead of `planned`: `1` for a damaged input, although for some kinds of damage its result can still differ from the real run's, and for `stamp` a `--from` that is encrypted with no password answers `6` with `--allow-decrypted-output` and `5` without it, and a damaged `--from` answers `1`, naming `--from` and checked before the main input. Nothing is written. A supplied password is still never tested by a preview, so an encrypted input with a wrong password still predicts `0` (`password_verified: false`) | a script that treated a dry-run `0` as "this input is fine" should now expect `1` (or `6` for the `--from` case with `--allow-decrypted-output`); a dry run of `linearize` or `compress` now costs about what the real run's read costs |
 | `watermark --dry-run` and `stamp --dry-run` answered `0` with `planned` for a `--pages` value the real run refuses (`abc`, a number beyond the last page, `0`, a negative index past the start, an empty string) and for a `stamp --from-page` beyond `--from`'s page count | the dry run resolves the page selection as the real run does: those cases answer exit `2` with the real run's `usage` error envelope, byte for byte, and a selection that matches no page answers `4`. An occupied `-O` (`5`), an unreadable or encrypted input (`1`, `6`) and a bad `--from` still answer first; an input locked behind a supplied password keeps the `password_verified: false` exception | fix the `--pages` or `--from-page` value; a script that treated the dry-run `0` as validation of the selection should expect `2` (or `4`) |
 | `create` drew a ZapfDingbats square (■) for every control character other than newline, carriage return, tab and form feed (ESC, BEL, VT, NUL, DEL and the rest of the C0 range), exited `0` and reported `warnings: []`; for characters outside the font's encoding its single warning named only the first, as `(first: U+XXXX on line N)` | each such control character draws `?` in the chosen font, so the output bytes change for such input. The run's warning names every replaced character once as a `U+XXXX` code point, in first-occurrence order, and ends `(first on line N)`, for example `5 character(s) outside the font's WinAnsi encoding were replaced with '?': U+6F22, U+001B, U+007F, U+1F600 (first on line 1)`; line ends CR, LF and CRLF count alike, and `--dry-run` predicts the same entry. The exit code is unchanged. Text made only of drawable characters produces the same bytes, and `watermark` is unchanged | nothing for drawable text; a consumer that asserts an empty `warnings` array for `create`, or that matched the old `(first: U+XXXX on line N)` suffix, should match `(first on line N)` and allow the new entry. Remove control characters from the input if you do not want the `?` |
 | Log records on stderr (our own and a third-party engine's, at any verbosity) wrote control characters from a file name or document string raw, so a hostile `WARNING:` or `DEBUG:` record could drive the terminal | every control code point in a log record except TAB and LF shows as a visible escape (`\x1b`, `\x07`, `\r`). Redaction still runs first. `-o json` and `-o ndjson` stdout, every envelope key, every exit code and every file a verb writes are unchanged | a script that matched a raw ESC or BEL in a log record on stderr should match the `\x1b` / `\x07` text |
 | `--dry-run` of `compress`, `repair`, `linearize`, `split`, `extract`, `delete`, `rotate`, `reorder`, `encrypt`, `decrypt`, `watermark`, `stamp`, `meta set`, `convert`, `ocr`, `rasterize`, `text` and `tables` printed no `atomicity degraded` line and published no such `warnings` entry for a symlinked or cross-device destination, although the real run did | the dry run prints the same `warning: atomicity degraded: …` line on stderr and publishes the same entry in `warnings` as the real run. The prediction compares devices only, so a dry run still writes nothing; an `--out-dir` the real run would create first is not predicted, because the real run does not warn there. `merge`, `create` and `compose` already did this. Same-device runs, real runs and exit codes are unchanged | a consumer that asserts an empty `warnings` array on a dry run across filesystems should allow the new entry |
 
 `schema_version` stays `1`, the published exit-code table is unchanged (the dry runs above now answer codes the table already lists), and no verb or flag was removed. The test-only, build-only and website-only changes in this release have no script-observable effect.
+
+The first row was corrected on 2026-12-25, after runs of published `1.5.0`: the limit on `compress --images`, the note that a result can still differ from the real run's, and the exit codes for an encrypted `--from`.
 
 Re-derived at `7ceb349` on `2026-11-01`.
 
@@ -509,13 +585,13 @@ Security reports go through the private channel described in [`SECURITY.md`](htt
 ### Known limitations
 
 - **Platforms:** there is no Windows build, and macOS support is Apple silicon only; see **Getting Started**.
-- **Compression:** it is structural plus an opt-in image pass, not a rewrite of the page content; see **Compression ceiling**.
+- **Compression:** it is structural plus an opt-in image pass, not a rewrite of the page content; see **Compression ceiling**. The image pass drops the title, the author, attached files and more without a warning; see **What a write does not carry**.
 - **`ocr` and `convert`:** they depend on system binaries that `pdftooling doctor` reports on; see **OCR and Office conversion**.
 - **`convert`:** it parses the untrusted document in-process, so run it without network for input you do not trust; see **OCR and Office conversion**.
 - **Permission bits:** they are advisory, and a reader that can display a page can extract it; see **Encryption, passwords and permissions**.
 - **Oversized pages:** a page whose bitmap would exceed the render budget is refused, not shrunk; see **Render budget**.
 - **`watermark --text` and `create`:** they draw only characters the built-in font's WinAnsi encoding covers; any other character draws `?` and is named in a warning. `create` keeps a newline, carriage return, tab and form feed as layout, and does not check its `Symbol` and `ZapfDingbats` fonts.
-- **Page operations:** they carry the input's metadata unless told otherwise; see **What a write does not carry** under **Output contract**.
+- **Page operations:** they carry the input's metadata unless told otherwise, but drop attached files, tags, bookmarks and more without a warning; see **What a write does not carry** under **Output contract**.
 
 ## License
 
