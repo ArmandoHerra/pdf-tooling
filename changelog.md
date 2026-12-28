@@ -20,6 +20,13 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-192] Write only the pages that were picked — 2026-12-28
+
+- `extract`, `delete`, `split`, and `merge` with picked pages write only those pages. A link to a page that is not in the output still leads nowhere, and links between pages of the output still work.
+- These commands keep an article, a reading path from page to page, only if every page of its document is picked.
+- `extract`, `delete`, `split`, `merge`, `rotate`, `reorder`, `watermark` and `stamp` no longer end in a traceback on files with many pages that link to each other. `meta set` still refuses them (`B-647`).
+- No flag, exit code, JSON key, message or `schema_version` changes.
+
 ## [PDF-191] Write no file identifier when the input has none — 2026-12-27
 
 - When the input has no usable trailer `/ID`, `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp` and `ocr` now write none, as in 1.5.0 (`B-654`). For `merge`, the first input decides. `compress --images` then gets one from qpdf, also as in 1.5.0.
