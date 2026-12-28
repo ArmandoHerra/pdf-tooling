@@ -20,6 +20,13 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-191] Write no file identifier when the input has none — 2026-12-27
+
+- When the input has no usable trailer `/ID`, `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp` and `ocr` now write none, as in 1.5.0 (`B-654`). For `merge`, the first input decides. `compress --images` then gets one from qpdf, also as in 1.5.0.
+- Why: the identifier written until now was a checksum of the output's plain content. An identifier stays readable in an encrypted file, so someone who knew the rest of the document could use it to test guesses about the missing part, without the password. CVE-2026-134364 in pypdf is the same kind of problem, but not this one.
+- This corrects two statements in the `PDF-183` entry below: that an input without an `/ID` "gets a newly minted pair", and that `compress --images` then writes a first element derived from the output's content. No release did either.
+- Inputs with an `/ID` are handled as before: the first element is kept. The second is still a checksum of the output's content in the nine commands above, and still comes from qpdf in `compress --images`. `encrypt` is unchanged. No flag, exit code, JSON key, message or `schema_version` changes.
+
 ## [PDF-190] Return a typed error, not a traceback, when pypdf refuses a file in compress --images, watermark or stamp — 2026-12-27
 
 - `compress --images downsample` and `recompress` ended in a Python traceback when pypdf could not open or copy a file, or could not decode an image or a page (`B-623`). They now give `could not read PDF: …` and exit 1, and a batch carries on with its other files. `watermark`, `stamp` and `ocr` give the same error when a page they draw on is too large to expand or split into too many parts. The dry run gives it too, except for page content, which it does not read, and when a password is supplied. A JBIG2 image without the `jbig2dec` tool also gives this error, which names the tool; `--help` still says these images are skipped (`B-627`). `stamp`, `watermark` and `ocr` no longer blank or change a page or drawing that shares its content with the page they write on; 1.5.0 could do that, without a warning, to a page it was not asked to change (`B-661`).
