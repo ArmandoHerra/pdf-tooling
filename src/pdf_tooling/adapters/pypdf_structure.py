@@ -29,7 +29,7 @@ import io
 import logging
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, BinaryIO, Final
 
@@ -186,13 +186,17 @@ def _pdf_version(header: str) -> str:
     return text[len(prefix) :] if text.startswith(prefix) else text
 
 
-def _page_info(number: int, page: Any) -> PageInfo:
+def _page_info(number: int, page: Any, path: str) -> PageInfo:
+    from pypdf.generic import is_null_or_none
+
     box = page.mediabox
     resources = page.get("/Resources")
     images = 0
     if resources is not None:
         xobjects = resources.get_object().get("/XObject")
-        if xobjects is not None:
+        if is_null_or_none(xobjects):  # an empty list, unless other readers see one there
+            _refuse_lost_lists(page, f"page {number}", ("/XObject",), path)
+        else:
             images = sum(
                 1
                 for entry in xobjects.get_object().values()
@@ -270,6 +274,16 @@ _OLDER_PART: Final[str] = (
     f"an older part of the file's cross-reference table could not be read; {_REPAIR_FIRST}"
 )
 _LOST_RESOURCES: Final[str] = "refers to resources that are missing or cannot be read"
+#: The lists of names that `merge_page` puts together. `/ProcSet` holds nothing that is drawn.
+_LISTS: Final = (
+    "/ExtGState",
+    "/ColorSpace",
+    "/Pattern",
+    "/Shading",
+    "/XObject",
+    "/Font",
+    "/Properties",
+)
 _NOT_OPENED: Final[str] = f"the file is damaged and could not be opened{{}}; {_REPAIR_FIRST}"
 
 
@@ -972,6 +986,249 @@ def _file_ids_attr(writer: Any) -> str:
     raise AttributeError("PdfWriter has neither '_file_identifiers' nor '_ID'")
 
 
+def _lists_of(page: Any) -> tuple[str, ...]:
+    """The lists in the `/Resources` of *page*, but not the empty ones: they add nothing."""
+    from pypdf.generic import DictionaryObject
+
+    resources = page["/Resources"] if "/Resources" in page else None
+    if not isinstance(resources, DictionaryObject):
+        return ()
+    return tuple(key for key in resources if resources[key] != DictionaryObject())
+
+
+def _refuse_lost_lists(
+    page: Any, name: str, lists: Collection[str], path: str | None = None
+) -> None:
+    """Refuse *page*, still in its reader, if one of *lists* in its `/Resources` would lose content.
+
+    A list that is null, or names an object that is not there, is valid and empty (`B-669`). pypdf
+    also reads a reference with a wrong generation as null. Other readers ignore the generation and
+    draw with the list, so the output, or a report, would lack something that the source shows.
+    """
+    from pypdf.generic import DictionaryObject, IndirectObject, is_null_or_none
+
+    resources = page["/Resources"] if "/Resources" in page else None
+    if not isinstance(resources, DictionaryObject):
+        return
+    for key in lists:
+        named = resources.raw_get(key) if key in _LISTS and key in resources else None
+        if not isinstance(named, IndirectObject) or not is_null_or_none(resources[key]):
+            continue
+        reader, number = named.pdf, named.idnum
+        others = {generation for generation, table in reader.xref.items() if number in table}
+        others |= {0} if number in reader.xref_objStm else set()
+        for generation in others - {named.generation}:
+            found: Any = reader.get_object(IndirectObject(number, generation, reader))
+            # An object with a `/Type`, or a stream, is no list: the number was used again.
+            if type(found) is DictionaryObject and "/Type" not in found:
+                raise FailureError(f"could not read PDF: {name} {_LOST_RESOURCES}", path=path)
+
+
+def _own_resources(writer: Any, page: Any, layer_page: Any, copies: dict[int, Any]) -> None:
+    """Give *page* a copy of its `/Resources`, before `merge_page` adds the layer's to it in place.
+
+    A page that is not chosen may use the same dictionary, or one inside it (`B-667`). Pages that
+    shared one share the copy, or the file could grow with the number of pages times the number
+    of names. *copies* holds the copies for all layers of the output: `watermark` adds one for each
+    page size, and `ocr` one for each page.
+
+    `merge_page` cannot read a list that is null, on either page. That is an empty list (`B-669`),
+    so it is taken out.
+    """
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        IndirectObject,
+        NameObject,
+        is_null_or_none,
+    )
+
+    resources = page["/Resources"] if "/Resources" in page else None
+    added = layer_page["/Resources"] if "/Resources" in layer_page else None
+    if not isinstance(added, DictionaryObject):
+        added = DictionaryObject()
+    for key in list(added):
+        if is_null_or_none(added[key]):
+            del added[key]
+
+    def copied(value: Any) -> Any:
+        original = value.get_object()
+        if id(original) not in copies:
+            if isinstance(original, ArrayObject):
+                copy: Any = ArrayObject(list.__iter__(original))
+            elif isinstance(original, DictionaryObject):
+                copy = DictionaryObject(original)
+            else:
+                return value
+            if original is resources:
+                copy.pop("/Resources", None)  # damaged: a page is named, which would contain itself
+            # With the original, or another object could get its `id`. A later layer finds the copy.
+            copies[id(original)] = original, copy
+            copies[id(copy)] = copy, copy
+        copy = copies[id(original)][1]
+        # A page can hold a dictionary that its own `/Font` refers to: a reference stays one, or
+        # the copy would contain itself.
+        return writer._add_object(copy) if isinstance(value, IndirectObject) else copy  # noqa: SLF001
+
+    if isinstance(resources, DictionaryObject):
+        page[NameObject("/Resources")] = copied(page.raw_get("/Resources"))
+        own: Any = page["/Resources"]
+        for key in added:  # also for a copy that was made for another layer, with other lists
+            if key in own and is_null_or_none(own[key]):
+                del own[key]
+            elif key in own:
+                own[NameObject(key)] = copied(own.raw_get(key))
+
+
+def _take_notes(layer_page: Any) -> list[tuple[int | None, Any]]:
+    """Take the notes (links, stamps, form fields) out of *layer_page*, each with its object number.
+
+    `merge_page` copies a note that is written directly in the list by code for a page without a
+    writer. That keeps the layer's object numbers, which name other objects in the output
+    (`B-663`). So `_draw_notes` copies them all.
+    """
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
+
+    entries = layer_page.pop("/Annots", None)
+    entries = None if entries is None else entries.get_object()
+    if not isinstance(entries, ArrayObject):
+        return []
+    return [
+        (entry.idnum if isinstance(entry, IndirectObject) else None, note)
+        for entry in list.__iter__(entries)
+        if isinstance(note := entry.get_object(), DictionaryObject)
+    ]
+
+
+def _references(value: Any) -> Iterator[Any]:
+    """Every reference in *value*, also in the lists and dictionaries written directly in it."""
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
+
+    waiting = [value]
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, IndirectObject):
+            yield value
+        elif isinstance(value, DictionaryObject):
+            waiting.extend(value.values())
+        elif isinstance(value, ArrayObject):
+            waiting.extend(list.__iter__(value))
+
+
+def _leading_back(notes: list[tuple[int | None, Any]], drawn: int) -> set[int]:
+    """The numbers of the objects that lead from *notes* to one of them, or to page *drawn*.
+
+    An action that several notes use is one. Each page needs its own copy of them.
+    """
+    from pypdf.generic import IndirectObject
+
+    windows = [note.raw_get("/Popup") for _, note in notes if "/Popup" in note]
+    targets = {drawn, *(number for number, _ in notes if number is not None)}
+    targets |= {window.idnum for window in windows if isinstance(window, IndirectObject)}
+    named_by: dict[int, list[int]] = {}
+    seen, waiting = {drawn}, list(notes)
+    while waiting:
+        number, value = waiting.pop()
+        for reference in _references(value):
+            if number is not None:
+                named_by.setdefault(reference.idnum, []).append(number)
+            if reference.idnum not in seen:
+                seen.add(reference.idnum)
+                waiting.append((reference.idnum, reference.get_object()))
+    leading: set[int] = set()
+    found = list(targets)
+    while found:
+        for number in named_by.get(found.pop(), ()):
+            if number not in leading:
+                leading.add(number)
+                found.append(number)
+    return leading
+
+
+def _draw_notes(
+    writer: Any, page: Any, notes: list[tuple[int | None, Any]], drawn: int, leading: set[int]
+) -> None:
+    """Add a copy of each of *notes* to *page*, in a list of the page's own (`B-667`).
+
+    What refers to the notes' own page, number *drawn*, or to one of the notes, refers to *page* or
+    to the copy, wherever it stands. So the objects that lead there (*leading*) are copied for each
+    page. All others, such as drawings, are one object for all pages.
+    """
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        IndirectObject,
+        NameObject,
+        StreamObject,
+    )
+
+    if not notes:
+        return
+    known: dict[int, Any] = {}  # by the number in the layer: what it is on this page
+    waiting: list[tuple[Any, Any, Collection[str]]] = []
+
+    def begun(source: Any, without: Collection[str] = ()) -> Any:
+        """An empty copy, filled below: an object can lead to itself."""
+        copy: Any = ArrayObject() if isinstance(source, ArrayObject) else DictionaryObject()
+        if isinstance(source, StreamObject):  # its data only: `1` ignores the key on this level
+            ignored = [item for key in source for item in (1, key)]
+            copy = source.clone(writer, force_duplicate=True, ignore_fields=ignored)
+        waiting.append((source, copy, without))
+        return copy
+
+    def placed(value: Any) -> Any:
+        if isinstance(value, IndirectObject):
+            if value.idnum in leading and value.idnum not in known:
+                known[value.idnum] = writer._add_object(begun(value.get_object()))  # noqa: SLF001
+            if value.idnum in known:
+                return known[value.idnum]
+        elif isinstance(value, (ArrayObject, DictionaryObject)):
+            return begun(value)
+        return value.clone(writer, force_duplicate=True)
+
+    copies = []
+    for number, note in notes:
+        # `/StructParent` is a number in the structure of the stamp file, which is not copied.
+        copy = begun(note, ("/P", "/Popup", "/StructParent"))
+        copies.append(writer._add_object(copy))  # noqa: SLF001
+        if number is not None:
+            known[number] = copies[-1]
+    listed, windows = set(known), []
+    for (_, note), reference in zip(notes, copies, strict=True):
+        window = note.get("/Popup")
+        window = None if window is None else window.get_object()
+        if not isinstance(window, DictionaryObject):
+            continue
+        named = note.raw_get("/Popup")
+        number = named.idnum if isinstance(named, IndirectObject) else None
+        if number in listed:
+            windows.append((reference, known[number]))
+            continue
+        own = writer._add_object(begun(window))  # noqa: SLF001
+        windows.append((reference, own))
+        if number is not None:
+            known.setdefault(number, own)
+    known[drawn] = page.indirect_reference
+    while waiting:
+        source, copy, without = waiting.pop()
+        if isinstance(source, ArrayObject):
+            copy.extend(placed(value) for value in list.__iter__(source))
+        else:
+            for key in source:
+                if key not in without:
+                    copy[NameObject(key)] = placed(source.raw_get(key))
+    for reference in copies:
+        reference.get_object()[NameObject("/P")] = page.indirect_reference
+    for reference, own in windows:  # each page's own: it names its note
+        own.get_object()[NameObject("/Parent")] = reference
+        reference.get_object()[NameObject("/Popup")] = own
+    present = page.get("/Annots")
+    present = None if present is None else present.get_object()
+    entries = ArrayObject(list.__iter__(present) if isinstance(present, ArrayObject) else ())
+    entries.extend(copies)
+    page[NameObject("/Annots")] = entries
+
+
 def _drop_unreachable(writer: Any) -> None:
     """Null every object of ``writer`` that the trailer does not reach (PDF-121).
 
@@ -1422,7 +1679,10 @@ class PypdfStructureAdapter:
             xmp = _xmp(reader)
             font_names = _fonts(reader) if fonts else ()
             page_details = (
-                tuple(_page_info(index, page) for index, page in enumerate(reader.pages, start=1))
+                tuple(
+                    _page_info(index, page, str(path))
+                    for index, page in enumerate(reader.pages, start=1)
+                )
                 if pages
                 else ()
             )
@@ -1894,6 +2154,8 @@ class PypdfStructureAdapter:
         try:
             layer_reader = PdfReader(io.BytesIO(layer))
             layer_page = layer_reader.pages[0]
+            notes = _take_notes(layer_page)
+            drawn = layer_page.indirect_reference.idnum  # type: ignore[union-attr]
         except (PdfReadError, IndexError, OSError, ValueError) as error:
             raise FailureError(f"could not read the composite layer: {error}") from error
 
@@ -1920,6 +2182,8 @@ class PypdfStructureAdapter:
         )
 
         composited: list[int] = []
+        added: tuple[str, ...] | None = None
+        leading: set[int] = set()
         blank: list[int] = []
         copied: list[int] = []
         for number in pages:
@@ -1927,6 +2191,11 @@ class PypdfStructureAdapter:
             # or count limit). `merge_page` reads both pages, so it is inside the guard.
             try:
                 page = pdf_writer.pages[number - 1]
+                if added is None:  # before `_own_resources` takes out the ones that are null
+                    added = _lists_of(layer_page)
+                    leading = _leading_back(notes, drawn)
+                _refuse_lost_lists(writer._sources[number - 1], f"page {number}", added)  # noqa: SLF001
+                _own_resources(pdf_writer, page, layer_page, writer._copies)  # noqa: SLF001
                 current_contents = page.get_contents()
                 if current_contents is None:
                     blank.append(number)
@@ -1954,6 +2223,7 @@ class PypdfStructureAdapter:
                     if "/Resources" in side and isinstance(side["/Resources"], NullObject):
                         raise FailureError(f"could not read PDF: {name} {_LOST_RESOURCES}")
                 page.merge_page(layer_page, over=over)
+                _draw_notes(pdf_writer, page, notes, drawn, leading)
             except PyPdfError as error:
                 raise FailureError(f"could not read PDF: {error}") from error
             composited.append(number)
@@ -2186,10 +2456,14 @@ class PypdfStructureWriter:
         self._writer = PdfWriter()
         self._carry_metadata = carry_metadata
         self._donor: PypdfOpenDocument | None = None
+        self._copies: dict[int, Any] = {}  # of resources: `_own_resources`
+        self._sources: list[Any] = []  # each page of the output as its reader has it
         self._donor_pages: Sequence[int] = ()
         self._appended: list[PypdfOpenDocument] = []
 
-    def append_pages(self, document: PypdfOpenDocument, page_numbers: Sequence[int]) -> None:
+    def append_pages(
+        self, document: PypdfOpenDocument, page_numbers: Sequence[int], *, to_draw: bool = False
+    ) -> None:
         from pypdf.errors import PdfReadError
 
         reader = document._open_reader  # same adapter's own internal pair
@@ -2202,9 +2476,12 @@ class PypdfStructureWriter:
             self._donor_pages = tuple(page_numbers)
         try:
             pages = [reader.pages[number - 1] for number in page_numbers]
+            for page in pages if to_draw else ():
+                _refuse_lost_lists(page, "the page to be drawn", _LISTS)
             with _only_pages(reader, page_numbers):
                 for page in pages:
                     self._writer.add_page(page)
+            self._sources.extend(pages)
         except PdfReadError as error:  # PDF-190: such as disordered offsets
             raise FailureError(f"could not read PDF: {error}", path=str(document._path)) from error
 

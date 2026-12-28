@@ -113,14 +113,20 @@ class StructureWriter(Protocol):
 
     PDF-116 carriage contract: a writer made with ``carry_metadata=True`` writes
     the document ``/Info`` and XMP packet of the first document passed to
-    :meth:`append_pages` (its donor) into the output, unchanged. :meth:`write`
-    must be called while that donor document is still open.
+    :meth:`append_pages` (its donor) into the output. :meth:`write` must be
+    called while that donor document is still open.
     """
 
-    def append_pages(self, document: OpenStructureDocument, page_numbers: Sequence[int]) -> None:
+    def append_pages(
+        self, document: OpenStructureDocument, page_numbers: Sequence[int], *, to_draw: bool = False
+    ) -> None:
         """Append *document*'s pages at the given 1-based numbers, in order,
         duplicates preserved -- the order-sensitive semantics `merge`'s
-        per-input selection and `split`'s parts both need."""
+        per-input selection and `split`'s parts both need. All pages of one
+        document go into one call: a second call with it on the same writer
+        raises ``ValueError``. With *to_draw* the
+        pages go into a layer for :meth:`StructureEngine.composite_layer`, and
+        one whose resources cannot all be read is refused."""
         ...
 
     def add_outline_entry(self, title: str, page_number: int) -> None:

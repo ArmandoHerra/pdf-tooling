@@ -20,6 +20,14 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-193] Draw a stamp's notes right, and change only the chosen pages — 2026-12-28
+
+- This fixes the two faults that the `PDF-190` entry below calls not fixed (`B-663`, `B-667`). 1.5.0 had both.
+- `stamp` shows every note of the stamp page (such as a link, a stamp or a form field) with its own drawing, and a web link with its own address. A note written directly in the page's list, which files can have, could show another drawing, a page's words, or nothing. A link to the stamp page itself now leads to the page it is drawn on, and an action on another note, such as hiding it, acts on the note on its own page. A pop-up window that its note names also belongs to that note on its own page. Some stamps therefore look different from 1.5.0.
+- `stamp`, `watermark` and `ocr` change only the chosen pages, also if pages share one list of notes or one set of resources. Before, `stamp` could give another page its notes, or a page the same note more than once, and all three could add fonts to the resources of another page.
+- A null list in a page's resources, such as `/Font null`, is valid and now counts as empty (`B-669`). `stamp`, `watermark`, `ocr`, `rotate` and `info --pages-detail` could end in a traceback on it, as in 1.5.0. If the list is there under another generation number, the traceback becomes the error `could not read PDF: … refers to resources that are missing or cannot be read`, exit 1; a `/ProcSet` like that counts as empty.
+- No flag, exit code, JSON key or `schema_version` changes.
+
 ## [PDF-192] Write only the pages that were picked — 2026-12-28
 
 - `extract`, `delete`, `split`, and `merge` with picked pages write only those pages. A link to a page that is not in the output still leads nowhere, and links between pages of the output still work.

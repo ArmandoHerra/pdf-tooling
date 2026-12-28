@@ -480,7 +480,7 @@ def _extract_stamp_layer(
             _check_from_page(from_page, from_page_count, from_path)
             # PDF-116 D2: a layer buffer, never an output; it must not donate or read XMP.
             writer = engine.new_writer(carry_metadata=False)
-            writer.append_pages(from_document, [from_page])
+            writer.append_pages(from_document, [from_page], to_draw=True)
             buffer = io.BytesIO()
             writer.write(buffer)
             return buffer.getvalue()
