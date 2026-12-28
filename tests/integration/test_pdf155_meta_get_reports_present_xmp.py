@@ -400,6 +400,12 @@ BASE_EXIT_PAIRS: Final[dict[str, tuple[int, int]]] = {
 
 #: sha256 of each write-side function's source segment at ``e83c743`` and at the
 #: recorded base (equal: PDF-151/152/154/156 did not touch these functions).
+#: ``write_metadata`` moved at PDF-190, only to open the file through ``_reader_class``, to give
+#: the output an ``/Info`` dictionary of its own with the entries in their order, and nothing of
+#: the replaced ones through a way back to ``/Info``, to give a typed
+#: error where pypdf 7 cannot copy the source or such an entry, and to leave a packet alone
+#: that pypdf cannot write back, or to fail where the packet has to be written
+#: (``true_packet``).
 WRITE_SIDE: Final[tuple[str, ...]] = (
     "write_metadata",
     "_rewrite_xmp_packet",
@@ -410,7 +416,7 @@ WRITE_SIDE: Final[tuple[str, ...]] = (
     "_encrypt_metadata_is_false",
 )
 WRITE_SIDE_SHA: Final[dict[str, str]] = {
-    "write_metadata": ("a755f7501718a6063a7c7cc7660d06a24f778cda839c95e66c4a8ec7363c0af3"),
+    "write_metadata": ("2399d3a4ecd7e78d908a4b733f76a21162e79a4ada1c5870433de399ec65f038"),
     "_rewrite_xmp_packet": ("51274d87a41a2fd0fb15ba6786527227dc588be4a180579f892b9b9e052b2a3d"),
     "_edit_and_verify": ("e72280e73782c3084b80c581af8701ca7f0cf0fe68855d1310a7da17767ebb81"),
     "_xmp_over": ("a6478b87f44279c118ef6dd18f539bfaca370f0d4de2ce4692ef3dd7d4488d88"),

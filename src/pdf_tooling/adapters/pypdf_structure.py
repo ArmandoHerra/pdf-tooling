@@ -22,8 +22,12 @@ plan names for `compress`.
 
 from __future__ import annotations
 
+import functools
+import inspect
 import io
+import logging
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, BinaryIO, Final
@@ -33,6 +37,7 @@ from pdf_tooling.errors import AuthError, EngineMissingError, FailureError, NoIn
 from pdf_tooling.models import DocumentInfo, PageInfo
 from pdf_tooling.output.logging import get_logger
 from pdf_tooling.ports import BROKEN_INSTALL_HINT
+from pdf_tooling.ports.raster import PIXEL_BUDGET
 from pdf_tooling.ports.structure import (
     PASSWORD_HINT,
     CompositeOutcome,
@@ -47,7 +52,7 @@ from pdf_tooling.safety.paths import source_read_error
 from pdf_tooling.secret import Secret
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
-    from pypdf import PdfReader
+    from pypdf import PageObject, PdfReader
     from pypdf._page import ImageFile
 
 __all__ = ["ADAPTER", "PypdfOpenDocument", "PypdfStructureAdapter", "PypdfStructureWriter"]
@@ -94,6 +99,24 @@ _OPTIMIZE_HINT: Final[str] = (
 #: Filters that mean "converting this to JPEG would lose information" --
 #: skipped, counted, and the count is reported (D-12.2's skip rule).
 _UNENCODABLE_FILTERS: Final[frozenset[str]] = frozenset({"/CCITTFaxDecode", "/JBIG2Decode"})
+
+#: Filters whose data pypdf hands to Pillow as a complete image file. Pillow
+#: refuses more than ``PIXEL_BUDGET`` pixels there; every other image is raw
+#: samples, which only pypdf's own limit bounds.
+_PILLOW_FILTERS: Final[frozenset[str]] = _UNENCODABLE_FILTERS | {"/DCTDecode", "/JPXDecode"}
+
+#: The most memory pypdf may count for one image it reads or writes in the
+#: image pass: Pillow's pixel ceiling at pypdf's 4 bytes per pixel. pypdf's
+#: default (75,000,000) refuses colour images over 18.75 megapixels.
+_IMAGE_BUFFER_LIMIT: Final[int] = 4 * PIXEL_BUDGET
+
+#: Samples per pixel as pypdf reads raw data: by device colour space, or else by the
+#: number of components, which pypdf uses as an index into its list of image modes.
+_DEVICE_SAMPLES: Final[Mapping[str, int]] = {"/DeviceGray": 1, "/DeviceRGB": 3, "/DeviceCMYK": 4}
+_COUNTED_SAMPLES: Final[Mapping[float, int]] = {0: 1, 1: 1, 2: 1, 3: 3, 4: 4, 5: 1, 6: 1}
+_COLOR_SPACE_ITEMS: Final[Mapping[str, int]] = {"/ICCBased": 2, "/Separation": 3, "/DeviceN": 3}
+#: pypdf refuses a colour space nested deeper than this.
+_COLOR_SPACE_DEPTH: Final[int] = 11
 
 #: The ONE encryption-algorithm map now lives at the port
 #: (``ports.structure.ENCRYPTION_ALGORITHMS``), not here. **Moved by PDF-13**
@@ -188,6 +211,287 @@ def _page_info(number: int, page: Any) -> PageInfo:
         has_text=bool(text.strip()),
         image_count=images,
     )
+
+
+#: What pypdf warns when it opens a file but could not read an older part of the cross-reference
+#: table. pypdf 6 did so too, on valid files as well, so the warning alone refuses nothing.
+#: The texts here are not a public contract: tests drive them on files.
+_OLDER_TABLE_UNREAD: Final[tuple[str, ...]] = ("Previous trailer cannot be read", "XRef object at ")
+#: The errors that pypdf 6 passed over there as well: Python's own, and pypdf's by how their text
+#: begins. Any other error, such as `DeprecationError`, is new or unknown, and the file is refused.
+_PASSED_OVER_CLASSES: Final[tuple[type[Exception], ...]] = (
+    *(ArithmeticError, AssertionError, AttributeError, LookupError),
+    *(NotImplementedError, OSError, RecursionError, TypeError, ValueError),
+)
+_PASSED_OVER_TEXTS: Final[tuple[str, ...]] = (
+    # The table itself
+    *("Unexpected type ", "Size missing from XRef stream ", "Too many entry sizes: "),
+    *("Unknown xref type: ", "Invalid size in convert_to_int"),
+    "Maximum XRef stream entry limit reached: ",
+    # Its dictionary, and where its data starts and ends
+    *("Could not read ", "Dictionary read error ", "Error reading ", "Expecting a NameObject "),
+    *("File ended unexpectedly.", "Generation number exceeds ", "Illegal character in NameObject "),
+    *("Invalid Elementary Object ", "Invalid hexadecimal character ", "Name read error"),
+    *("Invalid indirect object reference ", "Object ID exceeds ", "Stream has ended unexpectedly"),
+    *(
+        "Stream data must be followed by ",
+        "Stream length not defined",
+        "Unable to find 'endstream'",
+    ),
+    *("Declared stream length of ", "Maximum number of leading comments ", "Reached maximum "),
+    *("Read stream length of ", "Requested length of ", "Token exceeds maximum length "),
+    # Its filters
+    *(
+        "Color value ",
+        "Expected boolean for ",
+        "Expected integer for ",
+        "Expected positive number ",
+    ),
+    *("Expected valid 32 bit unsigned value ", "LZW code ", "Limit reached while decompressing"),
+    *("Maximum filter count ", "Memory limit reached while ", "More than 16 bits per component "),
+    *(
+        "Number of columns ",
+        "Recovery limit reached ",
+        "Row length of ",
+        "Stream decoding exceeded ",
+    ),
+    *("Unable to decode JBIG2 data.", "Unsupported PNG filter ", "Unsupported flatedecode "),
+    *("brotli is required ", "jbig2dec"),
+)
+_HEX_SPACES: Final[bytes] = b"\0\t\n\x0b\f\r "  # as in pypdf 7.2.0, and the vertical tab
+_HEX_PIECE: Final[int] = 1 << 20
+#: How two of pypdf's errors begin. pypdf 6 did not raise the first.
+_DISORDERED: Final[str] = "Invalid offset "
+_LOOP: Final[str] = "Detected loop "
+_TOO_DEEP: Final[str] = "arrays or dictionaries are nested too deeply to be read safely"
+_REPAIR_FIRST: Final[str] = "run `repair` on it first, then check that its output is complete"
+_OLDER_PART: Final[str] = (
+    f"an older part of the file's cross-reference table could not be read; {_REPAIR_FIRST}"
+)
+_LOST_RESOURCES: Final[str] = "refers to resources that are missing or cannot be read"
+_NOT_OPENED: Final[str] = f"the file is damaged and could not be opened{{}}; {_REPAIR_FIRST}"
+
+
+class _OpeningReports(logging.Filter):
+    """Collects what pypdf warns while it opens a file. A filter on pypdf's own logger, not a
+    handler: under ``--quiet`` no warning would reach a handler. What the user sees stays."""
+
+    def __enter__(self) -> _OpeningReports:
+        #: Why the file is refused, or nothing. Mostly because pypdf 6 read more. The text only:
+        #: the traceback of a kept error would keep every decoded table in memory.
+        self.pypdf_6_read_more = ""
+        self._logger = logging.getLogger("pypdf._reader")
+        self._shown = self._logger.isEnabledFor(logging.WARNING)
+        self._level = self._logger.level
+        self._logger.setLevel(logging.WARNING)
+        self._logger.addFilter(self)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._logger.removeFilter(self)
+        self._logger.setLevel(self._level)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = str(record.msg)
+        # pypdf warns inside its `except`, so the error it passes over is still at hand.
+        error = sys.exc_info()[1]
+        if text.startswith(_OLDER_TABLE_UNREAD) and not _passed_over_by_pypdf_6(error):
+            over = type(error).__name__ == "LimitReachedError"
+            self.pypdf_6_read_more = _over_a_limit(str(error)) if over else _OLDER_PART
+            if str(error) == _TOO_DEEP:  # pypdf 6 went on without the table, and so does `repair`
+                self.pypdf_6_read_more = _TOO_DEEP
+        return self._shown
+
+
+def _passed_over_by_pypdf_6(error: BaseException | None) -> bool:
+    if type(error).__module__ == "pypdf.errors":
+        return str(error).startswith(_PASSED_OVER_TEXTS)
+    return isinstance(error, _PASSED_OVER_CLASSES)
+
+
+class _EntryLimit(int):
+    """pypdf's limit of objects in a rebuild, unchanged. It notes when it stopped one, because
+    pypdf swallows that error. (Python asks a subclass of ``int`` first in ``count > limit``.)"""
+
+    #: What pypdf says then, or nothing.
+    reached = ""
+
+    def __lt__(self, count: int) -> bool:
+        over = int(self) < count
+        if over:
+            self.reached = f"Maximum xref rebuild entry limit exceeded: {count} > {int(self)}."
+        return over
+
+
+class _LengthLimit(int):
+    """pypdf's limit for the length of a stream, unchanged. 7.2.0 holds a file that it must search
+    to the same limit, and pypdf 6 did not. That length is a plain ``int``, and this lets it pass.
+    A length that comes from the file is a number object of pypdf, and is held to the limit
+    (CVE-2026-31826, CVE-2026-57204). What pypdf has to read to find a stream's end is too: it
+    asks ``>=`` there."""
+
+    def __lt__(self, length: float) -> bool:
+        return type(length) is not int and int(self) < length
+
+
+def _over_a_limit(reason: str) -> str:
+    """Such a file can be valid, so this does not call it damaged."""
+    return f"the file's index is over a size limit of the PDF library ({reason}); {_REPAIR_FIRST}"
+
+
+class _NoHalfDictionary(logging.Filter):
+    """pypdf keeps half of a dictionary if something in it is nested too deeply, and only warns.
+    pypdf 6 refused some of these files and lost text from others. This refuses them all, valid
+    ones included: nothing says which half is missing. The limit is about 490 levels, and it
+    depends on the command and on Python. (PDF-190)
+
+    The name of pypdf's logger is no public contract: a test drives a file. Wrapping its functions
+    instead would cost a level of calls for each nested array. A program that imports this module
+    and turns logging off (``logging.disable``) turns this off too. The command cannot be started
+    that way, and ``--quiet`` does not do it.
+    """
+
+    def __init__(self, logger: logging.Logger) -> None:
+        super().__init__()
+        self._logger = logger
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        from pypdf.errors import PdfReadError
+
+        error = sys.exc_info()[1]
+        if error is not None and isinstance(error.__cause__, RecursionError):
+            # Each dictionary further out looks at the cause again, so that must stay the same.
+            raise PdfReadError(_TOO_DEEP) from error.__cause__
+        if error is not None and isinstance(error.__cause__, MemoryError):
+            raise error
+        above = self._logger.parent  # `--quiet` sets its level there
+        return above is None or above.isEnabledFor(record.levelno)
+
+
+def _read_what_pypdf_6_read() -> None:
+    """Undo two changes of pypdf 7.0: it refuses a filter's short name, such as ``/Fl``, and a
+    vertical tab in hex data. It still decodes both once asked to. No size limit changes.
+
+    If a later 7.2.x lacks the private name, the first part does nothing; a test then fails.
+    """
+    from pypdf import filters
+
+    vars(filters)["_deprecate_inline_image_filters"] = lambda *_args, **_kwargs: None
+    decode = filters.ASCIIHexDecode.decode
+
+    def decode_with_tabs(data: str | bytes, *args: Any, **kwargs: Any) -> bytes:
+        raw = data.encode() if isinstance(data, str) else data
+        if b"\x0b" not in raw:
+            return decode(raw, *args, **kwargs)
+        # In pieces: one more copy of the data would take more memory than pypdf does alone.
+        end = raw.find(b">") if b">" in raw else len(raw)
+        digits, parts = b"", []
+        for start in range(0, end, _HEX_PIECE):
+            digits += raw[start : min(start + _HEX_PIECE, end)].translate(None, _HEX_SPACES)
+            even = len(digits) & ~1
+            parts.append(decode(digits[:even] + b">", *args, **kwargs))
+            digits = digits[even:]
+        parts.append(decode(digits + raw[end : end + 1], *args, **kwargs))
+        return b"".join(parts)
+
+    vars(filters)["ASCIIHexDecode"].decode = staticmethod(decode_with_tabs)
+
+
+@functools.cache
+def _reader_class() -> type[PdfReader]:
+    """The one way this file opens a PDF: pypdf's ``PdfReader``, made safe (PDF-190).
+
+    pypdf 7.2.0 still opens some damaged files whose objects it can no longer read, and says so
+    in a warning or not at all. A command would then write a PDF without their text and exit 0.
+    This class reads what 1.5.0 read, and refuses the file where 1.5.0 kept text that would now
+    be lost. What 1.5.0 lost as well stays as it was, except in files that are nested too deeply.
+    The error is pypdf's own ``PdfReadError``, so that a caller needs no guard of a second class.
+    """
+    from pypdf import PdfReader, apply_configuration, get_configuration
+    from pypdf.errors import LimitReachedError, PdfReadError, PyPdfError
+    from pypdf.generic import IndirectObject, NameObject, NullObject, StreamObject
+
+    _read_what_pypdf_6_read()
+    parser = logging.getLogger("pypdf.generic._data_structures")
+    parser.setLevel(logging.WARNING)
+    parser.addFilter(_NoHalfDictionary(parser))
+    options = inspect.signature(PdfReader).parameters
+    entry_limit = int(options["xref_rebuild_maximum_entries"].default)
+    can_be_raised: tuple[type[Exception], ...] = (PyPdfError, *_PASSED_OVER_CLASSES)
+
+    class CheckedReader(PdfReader):
+        #: Set when an object stream could not be read, or an object is nested too deeply. A report
+        #: may have swallowed the error.
+        disordered: PdfReadError | None = None
+
+        def __init__(self, stream: str | Path | IO[bytes]) -> None:
+            entries = _EntryLimit(entry_limit)
+            length = _LengthLimit(get_configuration().maximum_declared_stream_length)
+            try:
+                with (
+                    _OpeningReports() as reports,
+                    apply_configuration(maximum_declared_stream_length=length),
+                ):
+                    super().__init__(stream, xref_rebuild_maximum_entries=entries)
+            except can_be_raised as error:
+                if entries.reached:  # pypdf went on, and then found no table that it can use
+                    raise PdfReadError(_over_a_limit(entries.reached)) from error
+                hybrid = "/XRefStm" in getattr(self, "trailer", ())
+                if isinstance(error, LimitReachedError) and hybrid:
+                    # pypdf 6 went on without the table that `/XRefStm` names (CVE-2026-145085).
+                    # Its other limits ended in this error too, and stay with `B-625`.
+                    if str(error).startswith(_LOOP):  # no size limit; the text has an address
+                        raise PdfReadError(_NOT_OPENED.format("")) from error
+                    raise PdfReadError(_over_a_limit(str(error))) from error
+                if isinstance(error, TypeError):
+                    # Two faults in one table: pypdf 7.2.0 reads hex data with NUL bytes, which
+                    # pypdf 6 did not, and then meets a value of the wrong type (`B-650`).
+                    raise PdfReadError(_NOT_OPENED.format(f" ({error})")) from error
+                raise
+            if entries.reached:  # pypdf went on, without the older table
+                raise PdfReadError(_over_a_limit(entries.reached))
+            if reports.pypdf_6_read_more:
+                raise PdfReadError(reports.pypdf_6_read_more)
+
+        def get_object(self, indirect_reference: Any) -> Any:
+            """pypdf 7.2.0 reads an object as null if its object stream is missing or does not
+            say ``/Type /ObjStm``. 1.5.0 failed there, and so does this."""
+            try:
+                found: Any = super().get_object(indirect_reference)
+            except PdfReadError as error:
+                if str(error).startswith((_DISORDERED, _TOO_DEEP)):
+                    self.disordered = error
+                raise
+            if isinstance(found, StreamObject):
+                kind = found.get("/Type")
+                if isinstance(kind, IndirectObject):
+                    # Valid, but pypdf 7.2.0 does not follow this reference. Null meanwhile, in
+                    # case the name is in this same stream.
+                    found[NameObject("/Type")] = NullObject()
+                    name: Any = super().get_object(kind)
+                    found[NameObject("/Type")] = name if name == "/ObjStm" else kind
+            elif isinstance(found, NullObject):
+                number = getattr(indirect_reference, "idnum", indirect_reference)
+                compressed = getattr(indirect_reference, "generation", 0) == 0
+                if compressed and number in self.xref_objStm:
+                    holder: Any = super().get_object(self.xref_objStm[number][0])
+                    if not isinstance(holder, StreamObject) or holder.get("/Type") != "/ObjStm":
+                        raise PdfReadError(
+                            f"the file is damaged, and object {number} could not be read; "
+                            + _REPAIR_FIRST
+                        )
+            return found
+
+    return CheckedReader
+
+
+def _refuse_a_wrong_report(reader: PdfReader) -> None:
+    """Some helpers of a report skip what they cannot read. pypdf 6 could read a stream with
+    disordered offsets, so there a skipped object would make the report wrong, not shorter. An
+    object that is nested too deeply is not skipped either."""
+    error = getattr(reader, "disordered", None)
+    if error is not None:
+        raise error
 
 
 def _fonts(reader: PdfReader) -> tuple[str, ...]:
@@ -680,13 +984,17 @@ def _donor_id_array(reader: Any) -> Any:
     or None when the donor has no usable /ID (absent, not an array of >= 2
     strings, ID[0] non-empty). Resolves an indirect array; never clones the source object, so
     no unreferenced copy can be written (contrast B-466's clone path)."""
+    from pypdf.errors import PyPdfError
     from pypdf.generic import ArrayObject, ByteStringObject, TextStringObject
 
     raw = reader.trailer.get("/ID")
-    resolved = None if raw is None else raw.get_object()
-    if not isinstance(resolved, ArrayObject) or len(resolved) < 2:
-        return None
-    elements = [element.get_object() for element in resolved[:2]]
+    try:
+        resolved = None if raw is None else raw.get_object()
+        if not isinstance(resolved, ArrayObject) or len(resolved) < 2:
+            return None
+        elements = [element.get_object() for element in resolved[:2]]
+    except (AttributeError, PyPdfError):
+        return None  # 1.5.0 never read it: an /ID that cannot be read is no reason to fail
     first = elements[0]
     if not all(isinstance(element, ByteStringObject | TextStringObject) for element in elements):
         return None
@@ -772,8 +1080,9 @@ class PypdfStructureAdapter:
             FailureError: Exit 1 — the document is malformed or unreadable.
                 ``PDF-12``'s ``repair`` acceptance depends on this being 1.
         """
-        from pypdf import PdfReader
         from pypdf.errors import PdfReadError
+
+        PdfReader = _reader_class()
 
         logger = get_logger("adapters.pypdf")
         size_bytes = path.stat().st_size
@@ -848,6 +1157,7 @@ class PypdfStructureAdapter:
                 else ()
             )
             document_metadata = _metadata(reader)
+            _refuse_a_wrong_report(reader)
         except PdfReadError as error:
             raise FailureError(f"could not read PDF: {error}", path=str(path)) from error
         except (KeyError, TypeError, ValueError, OSError) as error:
@@ -928,16 +1238,28 @@ class PypdfStructureAdapter:
         are skipped, counted, and never touched.
         """
         from PIL import Image
-        from pypdf import PdfReader, PdfWriter
-        from pypdf.errors import PdfReadError
+        from pypdf import PdfWriter, apply_configuration
+        from pypdf.errors import PyPdfError
+
+        PdfReader = _reader_class()
 
         # PDF-176: the engine's own read errors end in the typed envelope, not a
         # raw traceback. `AuthError` from the unlock is ours and propagates
         # untouched. Only READS are belted (construction, unlock, append, the
         # page-tree walk); Pillow re-encode errors inside `replace` stay
         # unbelted -- `_should_skip_image` gates them and hiding one hides a bug.
+        #
+        # PDF-190: three statements here run only pypdf code, which raises many classes
+        # on a damaged or unusual file: `PdfReader(...)`, `writer.append(...)` and
+        # `page.images` (in `_read_page_images`). No other code shares their
+        # `except Exception`. Everything else names its classes, so that a mistake of
+        # ours still ends in a traceback.
         try:
             reader = PdfReader(io.BytesIO(data))
+        except Exception as error:
+            detail = str(error) or type(error).__name__
+            raise FailureError(f"could not read PDF: {detail}") from error
+        try:
             if reader.is_encrypted:
                 try:
                     unlocked = bool(reader.decrypt(""))
@@ -956,13 +1278,22 @@ class PypdfStructureAdapter:
                             f"the supplied password did not unlock this document; {PASSWORD_HINT}"
                         ),
                     )
-            writer = PdfWriter()
+        except PyPdfError as error:
+            raise FailureError(f"could not read PDF: {error}") from error
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            raise FailureError(f"could not read PDF: {error}") from error
+        writer = PdfWriter()
+        try:
             writer.append(reader)
+        except Exception as error:
+            detail = str(error) or type(error).__name__
+            raise FailureError(f"could not read PDF: {detail}") from error
+        try:
             carried_id = _donor_id_array(reader)
             if carried_id is not None:
                 setattr(writer, _file_ids_attr(writer), carried_id)  # PDF-183: keep ID[0]
             page_list = list(writer.pages)
-        except PdfReadError as error:
+        except PyPdfError as error:
             raise FailureError(f"could not read PDF: {error}") from error
         except (KeyError, TypeError, ValueError, OSError) as error:
             raise FailureError(f"could not read PDF: {error}") from error
@@ -974,12 +1305,13 @@ class PypdfStructureAdapter:
                 continue
             try:
                 page_width_in = float(page.mediabox.width) / 72.0
-                page_images = list(page.images)
-            except PdfReadError as error:
+                page_images = _read_page_images(page)
+            except PyPdfError as error:
                 raise FailureError(f"could not read PDF: {error}") from error
             except (KeyError, TypeError, ValueError, OSError) as error:
                 raise FailureError(f"could not read PDF: {error}") from error
             threshold_px = dpi * page_width_in
+            # `replace` reads back the image it wrote, so it needs the higher limit too.
             for image_file in page_images:
                 if _should_skip_image(image_file):
                     skipped += 1
@@ -990,7 +1322,8 @@ class PypdfStructureAdapter:
                 ):  # pragma: no cover - `_should_skip_image` already refused this
                     continue
                 if mode == "recompress":
-                    image_file.replace(pil_image, quality=quality)
+                    with apply_configuration(image_maximum_buffer_size=_IMAGE_BUFFER_LIMIT):
+                        image_file.replace(pil_image, quality=quality)
                     transformed += 1
                     continue
                 # mode == "downsample"
@@ -1000,7 +1333,8 @@ class PypdfStructureAdapter:
                 new_width = max(1, int(threshold_px))
                 new_height = max(1, round(height * new_width / width))
                 resized = pil_image.resize((new_width, new_height), Image.Resampling.LANCZOS)
-                image_file.replace(resized, quality=quality)
+                with apply_configuration(image_maximum_buffer_size=_IMAGE_BUFFER_LIMIT):
+                    image_file.replace(resized, quality=quality)
                 transformed += 1
 
         out_buffer = io.BytesIO()
@@ -1014,8 +1348,9 @@ class PypdfStructureAdapter:
 
     def read_metadata(self, path: Path, *, password: Secret | None = None) -> MetadataFacts:
         """The `meta get` read (D2, D2.4)."""
-        from pypdf import PdfReader
-        from pypdf.errors import PdfReadError
+        from pypdf.errors import PdfReadError, PyPdfError
+
+        PdfReader = _reader_class()
 
         if not path.exists():
             raise NoInputError("no such file", path=str(path))
@@ -1063,8 +1398,11 @@ class PypdfStructureAdapter:
             xmp_fields, xmp_raw, xmp_warning = _xmp_report_fields(reader)
             chain = _xref_chain(reader)
             residual = _residual_surfaces(reader, chain)
-        except PdfReadError as error:
-            raise FailureError(f"could not read PDF: {error}", path=str(path)) from error
+            _refuse_a_wrong_report(reader)
+        except PyPdfError as error:
+            # After an object that is nested too deeply, pypdf takes the next look for a loop.
+            reason = getattr(reader, "disordered", None) or error
+            raise FailureError(f"could not read PDF: {reason}", path=str(path)) from error
         except (KeyError, TypeError, ValueError, OSError) as error:
             raise FailureError(f"could not read PDF: {error}", path=str(path)) from error
 
@@ -1089,9 +1427,11 @@ class PypdfStructureAdapter:
         password: Secret | None = None,
     ) -> MetadataWriteOutcome:
         """The `meta set` write (D2.2/D2.3)."""
-        from pypdf import PdfReader, PdfWriter
-        from pypdf.errors import PdfReadError
-        from pypdf.generic import NameObject, TextStringObject
+        from pypdf import PdfWriter
+        from pypdf.errors import PdfReadError, PyPdfError
+        from pypdf.generic import DictionaryObject, NameObject, NullObject, TextStringObject
+
+        PdfReader = _reader_class()
 
         try:
             reader = PdfReader(io.BytesIO(data))
@@ -1124,19 +1464,41 @@ class PypdfStructureAdapter:
                     ),
                 )
 
-        # `clone_from=reader` -- not `writer.append(reader)` -- is what makes
-        # D2.3's guarantee cheap: it clones EVERY `/Info` key with its
-        # ORIGINAL PdfObject type intact (verified: a `/Trapped` NameObject
-        # round-trips as a NameObject, not the string `"/False"` the public
-        # `PdfWriter.metadata = value` setter would produce via
-        # `create_string_object(str(value))`) and carries the XMP packet
-        # across verbatim. Every key this method does not name in
-        # `sets`/`clears` is therefore untouched BY CONSTRUCTION -- there is
-        # no copy-then-compare step that could miss one.
+        # `clone_from=reader` -- not `writer.append(reader)` -- carries the
+        # whole document and the XMP packet across verbatim, but not `/Info`.
+        # PDF-190: pypdf 7 would clone the `/Info` object itself, and where a
+        # page or a bookmark is that same object, the edits below would reach
+        # it. So `/Info` is hidden from the clone, and the output gets a
+        # dictionary of its own. Only the entries that stay are copied into it:
+        # one that is replaced or cleared is not read, so it may be damaged.
+        # D2.3's guarantee holds: a copied entry keeps its ORIGINAL PdfObject
+        # type (verified: a `/Trapped` NameObject round-trips as a NameObject,
+        # not the string `"/False"` the public `PdfWriter.metadata = value`
+        # setter would produce via `create_string_object(str(value))`), and
+        # every key this method does not name in `sets`/`clears` is copied.
+        gone = {f"/{_alignment_row(field)[1]}" for field in (*sets, *clears)}
         try:
+            source_info: Any = reader.trailer.get("/Info")
+            source_info = None if source_info is None else source_info.get_object()
+            has_info = isinstance(source_info, DictionaryObject)
+            if has_info:
+                del reader.trailer["/Info"]
             writer = PdfWriter(clone_from=reader)
-        except (PdfReadError, KeyError) as error:
-            raise FailureError(f"could not read PDF: {error}") from error
+            if has_info:
+                own = DictionaryObject()
+                writer._info_obj = writer._add_object(own)  # noqa: SLF001 -- see above
+                order = () if clear_all else tuple(source_info)
+                for key in gone:  # an entry that stays may lead back to `/Info`
+                    source_info.pop(key, None)
+                for key in order:  # one that is replaced keeps its place
+                    own[key] = (
+                        NullObject() if key in gone else source_info.raw_get(key).clone(writer)
+                    )
+        except AttributeError as error:  # a value may refer to itself
+            raise FailureError("could not read PDF: " + _NOT_OPENED.format("")) from error
+        except (PyPdfError, KeyError, RecursionError) as error:
+            deep = isinstance(error, RecursionError) or isinstance(error.__cause__, RecursionError)
+            raise FailureError(f"could not read PDF: {_TOO_DEEP if deep else error}") from error
 
         # PDF-107: presence is read from the SOURCE's catalogue without parsing it.
         # `writer.xmp_metadata` (the getter) parses the packet and raises on one
@@ -1215,7 +1577,16 @@ class PypdfStructureAdapter:
                     packet_out = rewritten
                     wrote_xmp = True
             if packet_out is not None:
-                writer.xmp_metadata = packet_out
+                try:
+                    writer.xmp_metadata = packet_out
+                except PdfReadError as error:
+                    # PDF-190: pypdf cannot write back every encoding it reads, such as
+                    # hex. The clone still holds the packet, except where pypdf decrypted
+                    # it wrongly: there the true bytes must go back, so the run fails.
+                    if true_packet is not None:
+                        raise FailureError(f"could not read PDF: {error}") from error
+                    wrote_xmp = False
+                    xmp_left_unchanged = _XMP_NOT_WRITABLE
 
         _drop_unreachable(writer)
         out_buffer = io.BytesIO()
@@ -1245,9 +1616,10 @@ class PypdfStructureAdapter:
         `DeprecationWarning` (AC12), unlike the READER-attached shape this
         method used before B-092/B-097.
         """
-        from pypdf import PdfReader
-        from pypdf.errors import PdfReadError
-        from pypdf.generic import DecodedStreamObject, IndirectObject, NameObject
+        from pypdf.errors import PdfReadError, PyPdfError
+        from pypdf.generic import DecodedStreamObject, IndirectObject, NameObject, NullObject
+
+        PdfReader = _reader_class()
 
         try:
             layer_reader = PdfReader(io.BytesIO(layer))
@@ -1264,11 +1636,10 @@ class PypdfStructureAdapter:
         # referenced by MORE THAN ONE of the writer's own pages, from the
         # RAW (unresolved) entry -- `raw_get` never dereferences, which is
         # what makes the object's IDENTITY, not its content, the thing
-        # compared. A direct `/Contents` ARRAY has no object number of its
-        # own and is therefore never a member of this map (D4.5: that shape
-        # already scopes correctly on its own and is deliberately left
-        # alone -- `replace_contents`'s array branch re-registers fresh
-        # element objects rather than substituting one shared object).
+        # compared. It decides only which pages are REPORTED as copied. A
+        # direct `/Contents` ARRAY has no object number of its own and is
+        # therefore never a member of this map, although its elements can be
+        # shared (`B-661`). So the loop below copies every page's content.
         contents_refcount: dict[int, int] = {}
         for wpage in pdf_writer.pages:
             raw = wpage.raw_get("/Contents") if "/Contents" in wpage else None
@@ -1282,30 +1653,39 @@ class PypdfStructureAdapter:
         blank: list[int] = []
         copied: list[int] = []
         for number in pages:
-            page = pdf_writer.pages[number - 1]
-            current_contents = page.get_contents()
-            if current_contents is None:
-                blank.append(number)
-            else:
-                raw = page.raw_get("/Contents") if "/Contents" in page else None
-                if isinstance(raw, IndirectObject) and raw.idnum in shared_object_numbers:
-                    # Design D4.2 -- copy-on-write: a FRESH stream object
-                    # carrying this SELECTED page's own current decoded
-                    # content, registered on the writer, and pointed at
-                    # BEFORE the merge -- so the merge below never mutates
-                    # the object number a SIBLING page still depends on.
-                    # An unselected page is never visited at all.
+            # PDF-190: pypdf decodes page content here, and refuses some of it (a size
+            # or count limit). `merge_page` reads both pages, so it is inside the guard.
+            try:
+                page = pdf_writer.pages[number - 1]
+                current_contents = page.get_contents()
+                if current_contents is None:
+                    blank.append(number)
+                    # The entry may name an object that is no content at all, such as another
+                    # page. `merge_page` would write over that object.
+                    page.pop("/Contents", None)
+                else:
+                    raw = page.raw_get("/Contents")
+                    if isinstance(raw, IndirectObject) and raw.idnum in shared_object_numbers:
+                        copied.append(number)
+                    # `merge_page` writes over the page's content object, and empties the ones
+                    # in an array. Another page or a drawn form may use them, so every page
+                    # gets a copy first; `_drop_unreachable` removes what is left unused.
                     fresh = DecodedStreamObject()
                     fresh.set_data(current_contents.get_data())
-                    page[NameObject("/Contents")] = pdf_writer._add_object(fresh)  # noqa: SLF001
-                    copied.append(number)
-            # `get_contents()` re-derives a FRESH `ContentStream` from the
-            # underlying object on every call (verified against pypdf
-            # 6.19.0's own source) rather than caching a mutated one, which
-            # is what makes reusing the SAME `layer_page` across every
-            # selected page safe: `merge_page` never mutates its `page2`
-            # argument, only `self`.
-            page.merge_page(layer_page, over=over)
+                    page[NameObject("/Contents")] = fresh  # `merge_page` registers the result
+                # `get_contents()` re-derives a FRESH `ContentStream` from the
+                # underlying object on every call (verified against pypdf
+                # 6.19.0's own source) rather than caching a mutated one, which
+                # is what makes reusing the SAME `layer_page` across every
+                # selected page safe: `merge_page` never mutates its `page2`
+                # argument, only `self`.
+                # Lost resources read as null. pypdf 6 raised; pypdf 7 merges without them.
+                for name, side in (f"page {number}", page), ("the page to be drawn", layer_page):
+                    if "/Resources" in side and isinstance(side["/Resources"], NullObject):
+                        raise FailureError(f"could not read PDF: {name} {_LOST_RESOURCES}")
+                page.merge_page(layer_page, over=over)
+            except PyPdfError as error:
+                raise FailureError(f"could not read PDF: {error}") from error
             composited.append(number)
         return CompositeOutcome(
             pages_composited=tuple(composited),
@@ -1333,8 +1713,9 @@ class PypdfOpenDocument:
         self._xmp_cache: tuple[bytes | None] | None = None
 
     def __enter__(self) -> PypdfOpenDocument:
-        from pypdf import PdfReader
         from pypdf.errors import FileNotDecryptedError, PdfReadError
+
+        PdfReader = _reader_class()
 
         if not self._path.exists():
             raise NoInputError("no such file", path=str(self._path))
@@ -1467,6 +1848,7 @@ class PypdfOpenDocument:
         inside pypdf's object cache. That page is NOT reported blank: the real run's
         own behaviour on it is a separate defect, and the preview must stay what it
         was before this method existed."""
+        from pypdf.errors import PyPdfError
         from pypdf.generic import is_null_or_none
 
         blank: list[int] = []
@@ -1476,6 +1858,9 @@ class PypdfOpenDocument:
                     blank.append(number)
             except AttributeError:
                 continue
+            except PyPdfError as error:
+                # PDF-190: the real run copies every page, so it fails on this one too.
+                raise FailureError(f"could not read PDF: {error}", path=str(self._path)) from error
         return tuple(blank)
 
     def top_level_outline(self) -> tuple[tuple[str, int], ...]:
@@ -1488,9 +1873,15 @@ class PypdfOpenDocument:
         no outline at all reports ``reader.outline == []``, which this
         iterates over trivially into an empty tuple — no special-casing.
         """
+        from pypdf.errors import PdfReadError
+
         reader = self._open_reader
+        try:
+            outline = reader.outline
+        except PdfReadError as error:  # PDF-190
+            raise FailureError(f"could not read PDF: {error}", path=str(self._path)) from error
         entries: list[tuple[str, int]] = []
-        for item in reader.outline:
+        for item in outline:
             if isinstance(item, list):
                 continue
             resolved = self._resolved_outline_entry(reader, item)
@@ -1527,11 +1918,18 @@ class PypdfStructureWriter:
         self._donor: PypdfOpenDocument | None = None
 
     def append_pages(self, document: PypdfOpenDocument, page_numbers: Sequence[int]) -> None:
+        from pypdf.errors import PdfReadError
+
         reader = document._open_reader  # same adapter's own internal pair
         if self._donor is None:
             self._donor = document  # PDF-116 D2: the first document appended donates
         for number in page_numbers:
-            self._writer.add_page(reader.pages[number - 1])
+            try:
+                self._writer.add_page(reader.pages[number - 1])
+            except PdfReadError as error:  # PDF-190: such as disordered offsets
+                raise FailureError(
+                    f"could not read PDF: {error}", path=str(document._path)
+                ) from error
 
     def add_outline_entry(self, title: str, page_number: int) -> None:
         self._writer.add_outline_item(title=title, page_number=page_number - 1)
@@ -1544,9 +1942,16 @@ class PypdfStructureWriter:
             self._writer.add_outline_item(title=title, page_number=destination - 1)
 
     def write(self, stream: IO[bytes]) -> None:
+        from pypdf.errors import PdfReadError
+
         if self._carry_metadata and self._donor is not None:
-            self._carry_donor_metadata(self._donor)
-            carried_id = _donor_id_array(self._donor._open_reader)
+            try:
+                self._carry_donor_metadata(self._donor)
+                carried_id = _donor_id_array(self._donor._open_reader)
+            except PdfReadError as error:
+                raise FailureError(
+                    f"could not read PDF: {error}", path=str(self._donor._path)
+                ) from error
             if carried_id is not None:
                 setattr(self._writer, _file_ids_attr(self._writer), carried_id)  # PDF-183
         _drop_unreachable(self._writer)
@@ -1649,11 +2054,13 @@ def _xmp(reader: PdfReader) -> str | None:
 _RDF_NAMESPACE: Final[str] = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 _XMLNS_NAMESPACE: Final[str] = "http://www.w3.org/2000/xmlns/"
 
-#: The three reasons a packet is PRESERVED rather than rewritten. Fixed strings,
+#: Three of the reasons a packet is PRESERVED rather than rewritten. Fixed strings,
 #: never document content (message hygiene); `ops/metadata.py` renders them.
 _XMP_NOT_WELL_FORMED: Final[str] = "the XMP packet is not well-formed XML"
 _XMP_NON_EMPTY_ABOUT: Final[str] = "the XMP packet describes a non-empty rdf:about"
 _XMP_UNVERIFIED: Final[str] = "rewriting the XMP packet did not verify"
+#: PDF-190 -- the fourth, for a packet stored in an encoding pypdf only reads.
+_XMP_NOT_WRITABLE: Final[str] = "the XMP packet is stored in an encoding that cannot be rewritten"
 
 #: PDF-155 D3 -- the READ side's two fixed warnings (no document content).
 _XMP_FIELDS_NOT_REPORTED: Final[str] = "XMP packet present but its fields are not reported"
@@ -1904,6 +2311,121 @@ def _should_skip_image(image_file: ImageFile) -> bool:
         return True
     xobject = reference.get_object()
     return any(name in _UNENCODABLE_FILTERS for name in _filter_names(xobject))
+
+
+def _read_page_images(page: PageObject) -> list[ImageFile]:
+    """``list(page.images)``, with each image read under its own size limit.
+
+    Both broad guards hold only that read, listing and then decoding.
+    ``_image_buffer_limit`` is ours, so it stays outside them.
+    """
+    from pypdf import apply_configuration
+
+    try:
+        keys = page.images.keys()
+        # One iterator: indexing `page.images` walks the resources again each time.
+        images = iter(page.images)
+    except Exception as error:
+        raise _read_failure(error) from error
+    found: list[ImageFile] = []
+    for key in keys:
+        limit = _image_buffer_limit(page, key)
+        try:
+            with apply_configuration(image_maximum_buffer_size=limit):
+                found.append(next(images))
+        except Exception as error:
+            raise _read_failure(error) from error
+    return found
+
+
+def _read_failure(error: Exception) -> FailureError:
+    detail = str(error) or type(error).__name__
+    return FailureError(f"could not read PDF: {detail}")
+
+
+def _image_buffer_limit(page: PageObject, key: str | list[str]) -> int:
+    """The pypdf size limit to read the image at ``key`` under.
+
+    `_IMAGE_BUFFER_LIMIT`, unless the image or one of its soft masks declares
+    more raw samples than pypdf's default limit. pypdf allocates those from the
+    declared size, before it looks at the data, so a file of a few hundred bytes
+    could ask for gigabytes. Such an image keeps the default, and pypdf refuses it.
+    """
+    from pypdf import get_configuration
+
+    default = get_configuration().image_maximum_buffer_size
+    names = [key] if isinstance(key, str) else key
+    if names[0].startswith("~"):  # inline: pypdf has already read it
+        return default
+    image: Any = page
+    for name in names:
+        image = image["/Resources"]["/XObject"][name]
+    seen: set[int] = set()
+    while isinstance(image, dict) and id(image) not in seen:
+        seen.add(id(image))
+        filters = _resolved(image, "/Filter")
+        last = filters[-1] if isinstance(filters, list) and filters else filters
+        if not isinstance(last, str) or last not in _PILLOW_FILTERS:
+            width, height = _resolved(image, "/Width"), _resolved(image, "/Height")
+            if not isinstance(width, int) or not isinstance(height, int):
+                return default
+            if width * height * _raw_samples_per_pixel(image) > default:
+                return default
+        image = _resolved(image, "/SMask")
+    return _IMAGE_BUFFER_LIMIT
+
+
+def _resolved(entries: Any, key: str, default: Any = None) -> Any:
+    """``entries[key]``: unlike pypdf's ``get``, it follows an indirect reference."""
+    return entries[key] if key in entries else default
+
+
+def _raw_samples_per_pixel(image: Any) -> int:
+    """How many samples pypdf reads for one pixel of raw data.
+
+    This follows pypdf's own steps, odd ones included: too low a count lets a small
+    file allocate gigabytes. Where the comments say *raw*, pypdf does not follow a
+    reference, so neither may this.
+    """
+    space = _resolved(image, "/ColorSpace")
+    if isinstance(space, list) and len(space) == 1:
+        space = space[0].get_object()
+    bits = image.get("/BitsPerComponent", 8)  # raw
+    if isinstance(bits, (int, float)) and bits < 8:
+        return 3 if bits in (2, 4) and space == "/DeviceRGB" else 1
+    count = image.get("/Colors", 1)  # raw; no valid image has it, but pypdf reads it
+    for _ in range(_COLOR_SPACE_DEPTH):
+        if not isinstance(space, list) or not space:
+            break
+        family = space[0]  # raw: pypdf sees a name behind a reference only as "/Cal..."
+        name = family.get_object()
+        if family == "/Indexed":
+            return 1
+        if not isinstance(name, str) or len(space) < _COLOR_SPACE_ITEMS.get(family, 1):
+            return 4  # malformed: pypdf reports it
+        if family == "/ICCBased":
+            profile = space[1].get_object()
+            if not isinstance(profile, dict):
+                return 4
+            count = _resolved(profile, "/N", count)
+            space = profile.get("/Alternate")  # raw
+            break
+        if family == "/Separation":
+            space = space[2].get_object()
+        elif family == "/DeviceN":
+            inks, space = space[1], space[2].get_object()  # raw
+            if not isinstance(inks, list):
+                return 4
+            count = len(inks)
+            if count == 1 and space == "/DeviceCMYK":
+                return 1
+        elif name.startswith("/Cal"):
+            space = "/Device" + name[4:]
+        else:
+            space = None
+    if isinstance(space, str) and space in _DEVICE_SAMPLES:
+        return _DEVICE_SAMPLES[space]
+    return _COUNTED_SAMPLES.get(count, 4) if isinstance(count, (int, float)) else 4
 
 
 def _filter_names(xobject: Any) -> tuple[str, ...]:
