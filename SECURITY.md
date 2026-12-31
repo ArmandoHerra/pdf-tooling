@@ -26,6 +26,8 @@ This is a single-maintainer project, and reports are handled on a best-effort ba
 
 A confirmed issue is fixed in a release and then disclosed through a GitHub security advisory, crediting the reporter if they wish. A CVE may be requested through that advisory when warranted.
 
+Exception: [`GHSA-46pv-8mq3-p466`](https://github.com/ArmandoHerra/pdf-tooling/security/advisories/GHSA-46pv-8mq3-p466) is public and not fixed yet. It says what you can do until it is.
+
 ## Scope
 
 In scope: the `pdftooling` command line tool and the `pdf_tooling` package as published.

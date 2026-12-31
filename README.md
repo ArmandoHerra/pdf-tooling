@@ -341,6 +341,10 @@ A supplied password is checked even when the document would open without one: an
 
 A `1.5.x` invocation or script that relied on any of the following observes a different exit code, message or output at `1.6`. These changes ship in `1.6.0`.
 
+**Pages you removed can still be in files made with 1.5 or earlier.** `extract`, `delete`, `split`, and `merge` with a page selection could leave a page that you did not keep inside the new file, with its text, if a kept page referred to it, for example with a link in a table of contents. `stamp --from` could do the same with other pages of the stamp file. Viewers do not show such a page, but it can be read from the file. Make these files again from the originals with `1.6.0`. Do not try to clean an old file by picking its pages again. If you no longer have the originals, the advisory says what you can do. Treat files you have shared as if they still held those pages. See [`GHSA-5ccr-cm6p-qc3f`](https://github.com/ArmandoHerra/pdf-tooling/security/advisories/GHSA-5ccr-cm6p-qc3f).
+
+**Images of pages you removed can still be in the file, with 1.6.0 too.** If the pages of a PDF share their list of images, as in files from LibreOffice, the same commands copy the whole list. Images, drawings with their words, replacement text, layer names and fonts of the other pages can then stay in the file. Viewers do not show them. To remove them, write the result again, to a new file, with `pdftocairo -pdf` or with Ghostscript's `pdfwrite` and `-dAutoRotatePages=/None`; the advisory has the full commands. Clean the file before you protect it with a password. Never use the same name for the input and the output: that destroys the file, and both tools still exit `0`. Do not use Ghostscript for files made with 1.5 or earlier. Both lose form fields and many things that do not show on the page, and `pdftocairo` also links, attached files, the text of notes and highlights, the title and the author, so check the result. `compress`, `repair` and `linearize` do not remove them. Treat files you have shared as if they still held this content. This is not fixed yet. See [`GHSA-46pv-8mq3-p466`](https://github.com/ArmandoHerra/pdf-tooling/security/advisories/GHSA-46pv-8mq3-p466).
+
 Find the commands you use in the first table. The second table lists damaged and unusual files that `1.6` refuses, and which commands refuse them.
 
 | Command | In 1.5.x | In 1.6 | What to do |
@@ -396,7 +400,7 @@ This list covers only the cases it names. Some other damaged or unusual PDFs sti
 
 `schema_version` stays `1`, the published exit-code table is unchanged (the runs above answer codes the table already lists), and no verb or flag was removed. The test-only, CI-only and website-only changes in this release have no script-observable effect.
 
-Re-derived at `43d341b` on `2026-12-31`.
+Re-derived at `051c4ef` on `2026-12-31`.
 
 ## Upgrading to 1.5
 
@@ -591,6 +595,8 @@ Security reports go through the private channel described in [`SECURITY.md`](htt
 - **Permission bits:** they are advisory, and a reader that can display a page can extract it; see **Encryption, passwords and permissions**.
 - **Oversized pages:** a page whose bitmap would exceed the render budget is refused, not shrunk; see **Render budget**.
 - **`watermark --text` and `create`:** they draw only characters the built-in font's WinAnsi encoding covers; any other character draws `?` and is named in a warning. `create` keeps a newline, carriage return, tab and form feed as layout, and does not check its `Symbol` and `ZapfDingbats` fonts.
+- **Page selection:** images and drawings of pages you removed can stay in the output, where viewers do not show them, if the pages share their list of images. The upgrade notes say how to remove them, and the open advisory is in [the list of security advisories](https://github.com/ArmandoHerra/pdf-tooling/security/advisories).
+- **`rasterize` and `ocr`:** they do not see what is typed into form fields.
 - **Page operations:** they carry the input's metadata unless told otherwise, but drop attached files, tags, bookmarks and more without a warning; see **What a write does not carry** under **Output contract**.
 
 ## License

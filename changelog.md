@@ -20,6 +20,13 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-188] Say what can stay in a file after pages are removed — 2026-12-31
+
+- README, `## Upgrading to 1.6`: files made with 1.5 or earlier can still hold pages that were left out with `extract`, `delete`, `split` or `merge`, or other pages of the file given to `stamp --from` ([`GHSA-5ccr-cm6p-qc3f`](https://github.com/ArmandoHerra/pdf-tooling/security/advisories/GHSA-5ccr-cm6p-qc3f)). With `1.6.0` too, images and drawings of removed pages can stay if the pages share their list of images; this is not fixed yet ([`GHSA-46pv-8mq3-p466`](https://github.com/ArmandoHerra/pdf-tooling/security/advisories/GHSA-46pv-8mq3-p466)). Both paragraphs say what to do.
+- README, "Known limitations": the second point, and that `rasterize` and `ocr` do not see what is typed into form fields (`B-676`).
+- `SECURITY.md` names the second advisory as an exception to "fixed in a release and then disclosed".
+- Text only. Nothing under `src/` changes, and the version stays 1.6.0.
+
 ## [PDF-188] Write the 1.6 upgrade notes and bump the version to 1.6.0 — 2026-12-31
 
 - README gains `## Upgrading to 1.6`: what changes for each command, which files `1.6.0` refuses that `1.5.0` read, five known losses, and what to check in files made with `1.5.0`. The statements on behaviour were driven against the published `1.5.0` and this tree. The version is 1.6.0 in `pyproject.toml` and `uv.lock`; no dependency range moves.

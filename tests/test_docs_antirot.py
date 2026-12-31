@@ -6287,9 +6287,9 @@ def test_the_1_4_derivation_arm_reddens_on_a_stale_stamp_and_on_an_unstamped_edi
 # PDF-188 (B-621, B-603)
 #: PDF-188. Same contract as `UPGRADING_1_4_DERIVATION`, for the 1.6 section.
 UPGRADING_1_6_DERIVATION: Final[tuple[str, str, str]] = (
-    "43d341b",
+    "051c4ef",
     "2026-12-31",
-    "70d1166fe27d81b06930f34f241b2b3f1a25728cebb56b1c17161c9d5e0e1102",
+    "ef05fb26674ed00bf32fd7333d206bde613fc48167ecd51e14c1047ff5350484",
 )
 #: True on the day a release is cut and false from the day it ships.
 FALSE_AFTER_RELEASE: Final[str] = "are on `main`"
