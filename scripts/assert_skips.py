@@ -160,7 +160,7 @@ def _skip_census(cases: list[ET.Element]) -> tuple[dict[str, int], int]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Assert engine-gated SKIP visibility.")
-    parser.add_argument("report", type=Path, help="pytest JUnit XML report")
+    parser.add_argument("reports", type=Path, nargs="+", help="pytest JUnit XML report(s)")
     parser.add_argument(
         "--expect-zero",
         action="store_true",
@@ -172,12 +172,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not args.report.is_file():
-        print(f"assert_skips: report not found: {args.report}", file=sys.stderr)
-        return 2
-
-    tree = ET.parse(args.report)  # noqa: S314
-    cases = list(tree.iter("testcase"))
+    cases: list[ET.Element] = []
+    for report in args.reports:
+        if not report.is_file():
+            print(f"assert_skips: report not found: {report}", file=sys.stderr)
+            return 2
+        found = list(ET.parse(report).iter("testcase"))  # noqa: S314
+        if not found:
+            print(f"assert_skips: no test case in {report}", file=sys.stderr)
+            return 2
+        cases += found
 
     broken = [c for c in cases if c.find("failure") is not None or c.find("error") is not None]
     if broken:

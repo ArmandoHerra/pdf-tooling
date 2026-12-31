@@ -45,17 +45,11 @@ DEBIAN_ONLY: Final[pytest.MarkDecorator] = pytest.mark.skipif(
     ),
     reason="needs Linux with apt-get, dpkg-deb, gpg, gpgconf and openssl",
 )
-NOT_ON_THE_FULL_JOB: Final[pytest.MarkDecorator] = pytest.mark.skipif(
-    os.environ.get("GITHUB_JOB") == "engines-present",
-    reason="runs on the ubuntu `test` legs; this job has no spare time in its 30-minute budget",
-)
 
 
 def _step() -> dict[str, Any]:
     doc = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
-    found = [
-        s for s in doc["jobs"]["engines-present"]["steps"] if s.get("name") == "Install engines"
-    ]
+    found = [s for s in doc["jobs"]["engines-suite"]["steps"] if s.get("name") == "Install engines"]
     assert len(found) == 1, f"'Install engines' matched {len(found)} times, expected 1"
     return dict(found[0])
 
@@ -277,7 +271,6 @@ def test_both_fetch_commands_take_the_skip_options_and_nothing_edits_the_mirror_
 
 
 @DEBIAN_ONLY
-@NOT_ON_THE_FULL_JOB
 def test_two_slow_mirrors_are_left_in_turn_and_the_third_installs(
     tmp_path: Path, signed: tuple[Path, Path], tls: tuple[Path, ssl.SSLContext]
 ) -> None:
@@ -302,7 +295,6 @@ def test_two_slow_mirrors_are_left_in_turn_and_the_third_installs(
 
 
 @DEBIAN_ONLY
-@NOT_ON_THE_FULL_JOB
 def test_a_mirror_with_the_wrong_bytes_is_refused_after_a_failover(
     tmp_path: Path, signed: tuple[Path, Path]
 ) -> None:

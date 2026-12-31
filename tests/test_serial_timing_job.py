@@ -31,7 +31,7 @@ CAP_MINUTES: Final[int] = int(ceiling("test_gate_budget.py::TIMEOUT_CEILING"))  
 
 STEP_TOKEN: Final[str] = "PYTEST-WOULD-RUN"
 NOTICE_PREFIX: Final[str] = "::notice title=serial timing tier::"
-SUITE_JOBS: Final[tuple[str, ...]] = ("test", "engines-present", "without-engines")
+SUITE_JOBS: Final[tuple[str, ...]] = ("test", "engines-suite", "without-engines")
 MAKE_STEP: Final[re.Pattern[str]] = re.compile(r"\bmake (?:test|cover)\b")
 #: The environment variables the tier's mode depends on, scrubbed so CI's own do not leak in.
 _SCRUBBED: Final[frozenset[str]] = frozenset(

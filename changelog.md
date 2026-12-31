@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-189] Split engines-present so it finishes inside its 30-minute limit — 2026-12-31
+
+- The CI job that runs the whole suite with engines installed could be cancelled at its 30-minute limit with every test passing (`B-618`, ledger `8699f7efef`). The suite now runs in three shards, `engines-suite (1)` to `engines-suite (3)`, and the required check `engines-present` judges them together. The limit is unchanged.
+- `engines-present` always runs. It fails unless every shard succeeded, every collected test ran in exactly one shard, no engine-gated test was skipped, and the combined coverage meets the 85% floor.
+- `make cover`, `make engines-gate` and `make ci` still run the whole suite. New: `make shards-verdict` and the pytest option `--shard=I/N`. CI and tests only; the product is unchanged.
+
 ## [PDF-188] Say what can stay in a file after pages are removed — 2026-12-31
 
 - README, `## Upgrading to 1.6`: files made with 1.5 or earlier can still hold pages that were left out with `extract`, `delete`, `split` or `merge`, or other pages of the file given to `stamp --from` ([`GHSA-5ccr-cm6p-qc3f`](https://github.com/ArmandoHerra/pdf-tooling/security/advisories/GHSA-5ccr-cm6p-qc3f)). With `1.6.0` too, images and drawings of removed pages can stay if the pages share their list of images; this is not fixed yet ([`GHSA-46pv-8mq3-p466`](https://github.com/ArmandoHerra/pdf-tooling/security/advisories/GHSA-46pv-8mq3-p466)). Both paragraphs say what to do.

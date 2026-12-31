@@ -17,10 +17,12 @@ it replaced did not have.
 
 from __future__ import annotations
 
+import argparse
 import atexit
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -230,6 +232,24 @@ class _EncodingRefusalRecorded(UserWarning):
 # pytest options
 # --------------------------------------------------------------------------- #
 
+#: PDF-189: every item this process collected, before `--shard` removed the other shards' items.
+WHOLE_COLLECTION: pytest.StashKey[tuple[pytest.Item, ...]] = pytest.StashKey()
+
+
+def parse_shard(text: str) -> tuple[int, int]:
+    """`"2/3"` -> `(2, 3)`; anything else is a usage error, never an empty session."""
+    found = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", text)
+    if found is None or int(found[1]) > int(found[2]):
+        raise argparse.ArgumentTypeError(f"{text!r} is not I/N with 1 <= I <= N")
+    return int(found[1]), int(found[2])
+
+
+def shard_of(nodeid: str, total: int) -> int:
+    """The 1-based shard of *nodeid* (PDF-189): a pure function of it, so a new test file needs no
+    list, and every worker and runner agrees. `hash()` is salted per process, so it cannot be used.
+    """
+    return int(hashlib.sha256(nodeid.encode()).hexdigest(), 16) % total + 1
+
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
@@ -237,6 +257,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         default=False,
         help="Regenerate tests/golden/ files instead of comparing against them.",
+    )
+    parser.addoption(
+        "--shard",
+        type=parse_shard,
+        default=None,
+        metavar="I/N",
+        help="Run only the tests whose node id hashes to shard I of N (PDF-189).",
     )
 
 
@@ -638,6 +665,14 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if tiered:
             items[:] = [item for item in items if item not in tiered]
             config.hook.pytest_deselected(items=tiered)
+    # PDF-189: the census reads the whole collection, so record it before the shard filter.
+    config.stash[WHOLE_COLLECTION] = tuple(items)
+    shard = config.getoption("--shard")
+    if shard is not None:
+        index, total = shard
+        others = [item for item in items if shard_of(item.nodeid, total) != index]
+        items[:] = [item for item in items if shard_of(item.nodeid, total) == index]
+        config.hook.pytest_deselected(items=others)
     samples_available = samples_root() is not None
     for item in items:
         requires_marker = item.get_closest_marker("requires")

@@ -88,6 +88,7 @@ Every check below must pass, derived from `ci.yml`'s own job names plus `dco` fr
 lint
 typecheck
 test
+engines-suite
 engines-present
 without-engines
 serial-timing
@@ -101,7 +102,7 @@ website
 dco
 ```
 
-The `test` and `serial-timing` entries above each report a check per matrix leg — a Python version crossed with a runner, not a bare name — so the merge gate watches more entries than this list shows. And changing the CI job set or its matrix means the branch protection's required contexts must be regenerated from the live check-run API: a stale required context that can never report blocks a merge forever, which is worse than requiring nothing at all.
+The `test`, `engines-suite` and `serial-timing` entries above each report a check per matrix leg — a Python version crossed with a runner, or a shard number, not a bare name — so the merge gate watches more entries than this list shows. And changing the CI job set or its matrix means the branch protection's required contexts must be regenerated from the live check-run API: a stale required context that can never report blocks a merge forever, which is worse than requiring nothing at all.
 
 ## What a change must not do
 

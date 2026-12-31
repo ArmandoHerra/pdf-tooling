@@ -1,7 +1,7 @@
 """PDF-147 -- the two CI network fetches are bounded, retried and derived.
 
 Two CI install steps used to fetch over the network with no bound and no retry:
-`engines-present` / `Install engines` (a slow mirror spent the job's whole
+`engines-suite` / `Install engines` (a slow mirror spent the job's whole
 30-minute budget before the suite started, ledger `ae19c17972`) and
 `secret-scan` / `Install pinned gitleaks` (one release-asset 504 redded `main`
 with no scan run, ledger `27960d012b`).
@@ -50,7 +50,7 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 WORKFLOWS: Final[Path] = REPO_ROOT / ".github" / "workflows"
 CI_WORKFLOW: Final[Path] = WORKFLOWS / "ci.yml"
 
-ENGINES_JOB: Final[str] = "engines-present"
+ENGINES_JOB: Final[str] = "engines-suite"
 ENGINES_STEP: Final[str] = "Install engines"
 GITLEAKS_JOB: Final[str] = "secret-scan"
 GITLEAKS_STEP: Final[str] = "Install pinned gitleaks"
@@ -61,7 +61,7 @@ ENGINES_PACKAGES: Final[tuple[str, ...]] = (
     "libreoffice-writer",
 )
 TIMEOUT_SITE_COUNT: Final[int] = (
-    14  # the base value (GR-006): every `timeout-minutes:` line in ci.yml
+    15  # the base value (GR-006): every `timeout-minutes:` line in ci.yml
 )
 
 _BASIS_RE: Final[re.Pattern[str]] = re.compile(r"PDF-147 basis \((?P<job>[a-z-]+)\): (?P<kv>.+)")

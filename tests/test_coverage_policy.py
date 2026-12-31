@@ -301,8 +301,8 @@ BRANCH_UNDER_SYSMON_FROM: Final[tuple[int, int]] = (3, 14)
 #: so it cannot drift from the file it describes.
 FLOOR_INTERPRETER: Final[tuple[int, int]] = (3, 13)
 
-_ENGINES_PRESENT_PYTHON: Final[re.Pattern[str]] = re.compile(
-    r"^  engines-present:.*?^\s*python-version:\s*\"(\d+)\.(\d+)\"",
+_ENGINES_SUITE_PYTHON: Final[re.Pattern[str]] = re.compile(
+    r"^  engines-suite:.*?^\s*python-version:\s*\"(\d+)\.(\d+)\"",
     re.MULTILINE | re.DOTALL,
 )
 
@@ -343,21 +343,21 @@ def probe_branch_under_sysmon(tmp_path: Path) -> tuple[bool, str]:
     return (not sysmon_refused_branch_measurement(output)), output
 
 
-def engines_present_python(workflow_source: str) -> tuple[int, int] | None:
-    """The CPython version `ci.yml`'s `engines-present` job pins."""
-    match = _ENGINES_PRESENT_PYTHON.search(workflow_source)
+def engines_suite_python(workflow_source: str) -> tuple[int, int] | None:
+    """The CPython version `ci.yml`'s `engines-suite` job pins."""
+    match = _ENGINES_SUITE_PYTHON.search(workflow_source)
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
 def test_the_floor_interpreter_matches_the_workflow() -> None:
     """The tie. FLOOR_INTERPRETER is a declaration about another file, and the
-    ruling below rests on it -- so a bump of `engines-present`'s Python must
+    ruling below rests on it -- so a bump of `engines-suite`'s Python must
     fail HERE, by name, rather than leaving that ruling standing on a stale
     number."""
-    pinned = engines_present_python(CI_WORKFLOW.read_text(encoding="utf-8"))
+    pinned = engines_suite_python(CI_WORKFLOW.read_text(encoding="utf-8"))
     assert pinned == FLOOR_INTERPRETER, (
-        f"ci.yml's engines-present job pins Python {pinned}, but FLOOR_INTERPRETER says "
-        f"{FLOOR_INTERPRETER}. That job is where --cov-fail-under=85 is enforced, and "
+        f"ci.yml's engines-suite job pins Python {pinned}, but FLOOR_INTERPRETER says "
+        f"{FLOOR_INTERPRETER}. That job measures the coverage the 85% floor is applied to, and "
         "PDF-17 §8.1's branch-coverage ruling is scoped to it."
     )
 
@@ -367,7 +367,7 @@ def test_the_floor_interpreter_still_needs_the_branch_deviation() -> None:
 
     §8.1 ruled `branch = false` because `branch = true` forces the ctrace
     backend, measured at 19.5x on a 55-test band. That is a fact about the
-    interpreter the floor runs on. When `engines-present` moves to a CPython
+    interpreter the floor runs on. When `engines-suite` moves to a CPython
     that CAN measure branches under `sys.monitoring`, the reason evaporates
     and the ruling must be re-taken -- and that is the day this fails.
     """
@@ -428,12 +428,12 @@ def test_the_workflow_python_parser_can_find_and_miss() -> None:
         "  lint:\n"
         "    steps:\n"
         '      - with:\n          python-version: "3.11"\n'
-        "  engines-present:\n"
+        "  engines-suite:\n"
         "    steps:\n"
         '      - with:\n          python-version: "3.13"\n'
     )
-    assert engines_present_python(workflow) == (3, 13)
-    assert engines_present_python("jobs:\n  lint:\n    steps: []\n") is None
+    assert engines_suite_python(workflow) == (3, 13)
+    assert engines_suite_python("jobs:\n  lint:\n    steps: []\n") is None
 
 
 # --------------------------------------------------------------------------- #
