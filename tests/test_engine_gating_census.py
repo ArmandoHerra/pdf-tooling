@@ -92,6 +92,7 @@ import pytest
 import host_probe
 import registry
 import serial_tier
+from conftest import WHOLE_COLLECTION
 from host_probe import HostReading
 from registry import engine_blind_verbs
 
@@ -728,8 +729,8 @@ class Member(NamedTuple):
 def arms(items: Iterable[pytest.Item]) -> tuple[Arm, ...]:
     """The run's own collected items, reduced to what the detectors read.
 
-    `request.session.items` is FULL on an xdist worker — including the items
-    that worker did not run — which is what makes this instrument free under the
+    The stashed collection is FULL on an xdist worker, and in a shard — including the items
+    that worker or shard did not run — which is what makes this instrument free under the
     project's default `-n auto` (`PDF-82` E7, measured on a worker).
     """
     found: list[Arm] = []
@@ -816,7 +817,7 @@ def build_census(
 @pytest.fixture(scope="session")
 def census(request: pytest.FixtureRequest) -> Census:
     """The run's own collected items, censused once per worker."""
-    return build_census(request.session.items, engine_blind_verb_population)
+    return build_census(request.config.stash[WHOLE_COLLECTION], engine_blind_verb_population)
 
 
 # --------------------------------------------------------------------------- #

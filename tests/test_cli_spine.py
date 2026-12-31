@@ -198,6 +198,8 @@ MAKEFILE_TARGETS = {
     # installed. It is what the manifest's `without-engines` entries point at,
     # and it joins `ci`'s prerequisite list no more than the three above do.
     "engines-hidden",
+    # PDF-189: the verdict over CI's engines-suite shards. Not a prerequisite of `ci`.
+    "shards-verdict",
     "licenses-check",
     "artifacts-check",
     # PDF-29: the gate-timing protocol. Deliberately NOT in `ci`'s prerequisite

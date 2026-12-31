@@ -39,7 +39,7 @@ UV_RUN := uv run
 endif
 
 .PHONY: help build install run doctor test test-e2e cover fmt fmt-check lint \
-        typecheck vulncheck sast secret-scan licenses samples-scratch samples-check \
+        typecheck vulncheck sast secret-scan shards-verdict licenses samples-scratch samples-check \
         samples-gate engines-gate engines-hidden licenses-check artifacts-check \
         gate-timing startup-gate docs-gate website website-audit shim-reap ci clean verify
 
@@ -73,6 +73,15 @@ SERIAL_PYTEST_ARGS = $(filter-out --junitxml=% --junit-xml=%,$(PYTEST_ARGS)) \
 # that job sets `only`. `skip` is refused off GitHub Actions, so an exported variable can never
 # drop the tier from a local gate; `make cover` refuses `only` (it would skip the coverage run).
 SERIAL_TIER_MODE ?= both
+
+# PDF-189: CI runs the engines suite in shards and judges them together. The floor is one
+# definition: `cover` applies it to a whole run, `shards-verdict` to the combined shards.
+# COVER_SHARD=I/N is read from the make command line only and honoured only on GitHub Actions,
+# so an exported variable can never run part of the suite, or drop the floor, in a local gate.
+override COVER_FLOOR := --cov-fail-under=85
+COVER_SHARD :=
+COVER_JUDGE = $(if $(COVER_SHARD),--cov-report= --shard=$(COVER_SHARD),--cov-report=term-missing $(COVER_FLOOR))
+SHARDS_DIR ?= shards
 
 test: ## Run the test suite
 	@if [ -n "$(filter --junitxml --junit-xml,$(PYTEST_ARGS))" ]; then echo "make test: spell it --junitxml=PATH.xml; the serial timing step writes PATH.serial.xml beside it (PDF-172)" >&2; exit 2; fi
@@ -113,6 +122,7 @@ cover: ## Run the suite under coverage against the project's floor
 	  only) echo "make cover: SERIAL_TIER_MODE=only would skip the coverage run; use make test SERIAL_TIER_MODE=only (PDF-185)" >&2; exit 2 ;; \
 	  *) echo "make cover: SERIAL_TIER_MODE must be both, skip or only, not '$(SERIAL_TIER_MODE)' (PDF-185)" >&2; exit 2 ;; \
 	esac
+	@if [ -n "$(COVER_SHARD)" ] && [ "$$GITHUB_ACTIONS" != true ]; then echo "make cover: COVER_SHARD runs part of the suite without the floor, so it is honoured only on GitHub Actions; locally use pytest --shard=I/N (PDF-189)" >&2; exit 2; fi
 	@lock="$(CURDIR)/.make-cover.lock"; \
 	if ! mkdir "$$lock" 2>/dev/null; then \
 	  holder="$$(cat "$$lock/pid" 2>/dev/null)"; \
@@ -137,11 +147,16 @@ cover: ## Run the suite under coverage against the project's floor
 	rc=0; \
 	if [ "$(SERIAL_TIER_MODE)" != only ]; then \
 	COVERAGE_FILE=$(CURDIR)/.coverage \
-	  $(UV_RUN) pytest --cov=pdf_tooling --cov-report=term-missing --cov-fail-under=85 $(PYTEST_ARGS) || rc=$$?; \
+	  $(UV_RUN) pytest --cov=pdf_tooling $(COVER_JUDGE) $(PYTEST_ARGS) || rc=$$?; \
 	fi; \
 	if [ "$(SERIAL_TIER_MODE)" != skip ]; then $(UV_RUN) pytest $(SERIAL_PYTEST_ARGS) $(SERIAL_TIER_ARGS) || rc=$$?; \
 	else echo "::notice title=serial timing tier::not run in this job (SERIAL_TIER_MODE=skip); the serial-timing job runs it (PDF-185)"; fi; \
 	exit $$rc
+
+shards-verdict: ## Judge downloaded engines-suite shards together: complete, no engine skip, floor (CI's `engines-present`)
+	$(UV_RUN) python scripts/combine_shards.py $(SHARDS_DIR)
+	$(UV_RUN) python scripts/assert_skips.py $(SHARDS_DIR)/*/junit-engines-present.xml --expect-zero
+	COVERAGE_FILE=$(abspath $(SHARDS_DIR))/combined.coverage $(UV_RUN) coverage report --show-missing $(subst --cov-fail,--fail,$(COVER_FLOOR))
 
 fmt: ## Format the tree
 	uv run ruff format .

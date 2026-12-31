@@ -114,7 +114,7 @@ env:
 #     red without a defect costs more than one that stays green. 5 min is
 #     >= 15x every observed p95 in that class and still 72x tighter than the
 #     360-minute default this replaces.
-#   * THE 30 CAP BINDS on `engines-present` (3x p95 = 35.7 min). The cap wins;
+#   * THE 30 CAP BINDS on the whole-suite job, `engines-suite` today (at PDF-29, 3x p95 = 35.7 min). The cap wins;
 #     the bound is 2.5x p95 there, which is stated rather than smoothed over.
 #
 # The `test` job is a 4 x 2 matrix; `timeout-minutes` on the job applies to
@@ -204,7 +204,7 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
       # Engines are deliberately NOT installed here; the two engine
-      # configurations are the engines-present / without-engines jobs below.
+      # configurations are the engines-suite / without-engines jobs below.
       - run: uv sync --locked
       # This is where tests/test_license_policy.py runs — the forbidden-name AST
       # walk. A red naming `gs`/`fitz`/`pdftotext` is a PLAN §7.2 violation
@@ -212,12 +212,19 @@ jobs:
       # is to remove the call, never to relax the walk.
       - run: make test
 
-  engines-present:
-    name: engines-present
-    # PDF-185 bound: p95 1755.0s over 15 green runs (41268103726..46368526281, 2026-11-01..2026-11-30);
-    # 3x p95 = 87.8 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.03x. Derivation rule above `jobs:`; run set PDF-185 D3 (X-1409).
-    # PDF-185 basis (engines-present): n=15 p95_s=1755.0 runs=41268103726..46368526281 cap=30 floor=5
+  engines-suite:
+    name: engines-suite
+    # PDF-189: the whole suite with engines installed, split by node id over the shards below. `engines-present`
+    # judges them together. To add a shard, append the next number to `shard`; the check names already required stay.
+    # PDF-189 prediction: complete_s=2124.4 outside_med_s=34 outside_p95_s=51 session_med_s=31 session_p95_s=35 share=0.36 fixture_s=172
+    # PDF-189 bound: p95 999.4s PREDICTED; the one-job form, p95 1768.0s over 54 green runs (46580988313..52911927634, 2026-12-01..2026-12-31) plus 6 cut at the cap;
+    # 3x p95 = 50.0 min, CAPPED at 30 (OR-107) -- the cap binds; effective margin 30 min / p95 = 1.80x. Derivation rule above `jobs:`; method PDF-189 D6.
+    # PDF-185 basis (engines-suite): n=60 p95_s=999.4 runs=46580988313..52911927634 cap=30 floor=5
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     env:
       SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
@@ -251,7 +258,7 @@ jobs:
       # 30-minute budget (X-1110: that budget is never widened). Derived, not
       # picked (X-476); tests/test_ci_fetch_bounds.py recomputes every env value
       # below from the basis line and reds on any drift between them.
-      #   PDF-147 basis (engines-present): update_p95_s=11.9 download_p95_s=18.1 install_max_s=53.1 pre_max_s=42 post_max_s=1340
+      #   PDF-147 basis (engines-suite): update_p95_s=11.9 download_p95_s=18.1 install_max_s=53.1 pre_max_s=42 post_max_s=1340
       #   window: 336 completed installs / 288 green jobs, 2026-08-29..2026-10-26, ci.yml + release.yml gate
       #   rule: attempt_s = ceil10(3 x p95); budget_s = floor(job_s - pre_max_s - install_max_s - post_max_s);
       #         attempts = floor(budget_s / (update_attempt_s + download_attempt_s))
@@ -300,27 +307,58 @@ jobs:
           tesseract --version
           soffice --version
       - run: uv sync --locked
-      # PDF-06 fix-forward: the 85% floor is enforced HERE, and only here —
-      # this is the one job where every verb's engine-backed path is actually
-      # reachable, so Design §6's "adapters/ get a lower bar where an engine
-      # is absent" is expressed by running the gate in exactly this
-      # configuration rather than by omitting any file. `COVERAGE_FILE` is
-      # pinned absolute for the same reason `make cover` pins it locally:
-      # several tests spawn the CLI with `cwd` inside a temp directory, and an
-      # unpinned relative data file would let a subprocess-measured `.coverage.*`
-      # land somewhere a purity snapshot could see it.
-      # PDF-28: was a direct `uv run pytest ...` invocation; now the SAME
-      # command `make cover` runs, so the coverage floor is defined once
-      # (Makefile:78) instead of twice (here and there) -- see
-      # .github/gate-parity.toml's engines-present/cover entry.
-      - name: Run suite with engines installed
+      # The shard's own part only: no floor here. `engines-present` applies it to the combined
+      # data. `COVERAGE_FILE` is pinned absolute for the reason `make cover` pins it.
+      - name: Run this shard with engines installed
         env:
           COVERAGE_FILE: ${{ github.workspace }}/.coverage
-        run: make cover PYTEST_ARGS="--junitxml=junit-engines-present.xml"
-      # With engines installed, an engine-gated SKIP means a test that should
-      # have exercised a real engine silently did not — a false green.
-      - name: Assert no engine-gated skips
-        run: uv run python scripts/assert_skips.py junit-engines-present.xml --expect-zero
+        run: make cover COVER_SHARD="${{ matrix.shard }}/${{ strategy.job-total }}" PYTEST_ARGS="--junitxml=junit-engines-present.xml"
+      # Uploaded only when the suite step passed. `.coverage` is a hidden file.
+      - name: Upload the shard's report and coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: engines-shard-${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: |
+            .coverage
+            junit-engines-present.xml
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  engines-present:
+    name: engines-present
+    # PDF-189: the verdict over the engines-suite shards. GitHub counts a SKIPPED required check as passed, so this job
+    # always runs and its first step fails unless every shard concluded `success`.
+    # PDF-189 bound: p95 60.0s PREDICTED; no run of this form yet, outside-the-suite p95 51.0s over 54 green runs (46580988313..52911927634, 2026-12-01..2026-12-31);
+    # 3x p95 = 3.0 min, raised to the 5 min floor. Derivation rule above `jobs:`; method PDF-189 D6.
+    # PDF-185 basis (engines-present): n=60 p95_s=60.0 runs=46580988313..52911927634 cap=30 floor=5
+    timeout-minutes: 5
+    needs: engines-suite
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every shard to have succeeded
+        env:
+          SHARDS_RESULT: ${{ needs.engines-suite.result }}
+        run: |
+          echo "engines-suite: ${SHARDS_RESULT}"
+          [ "${SHARDS_RESULT}" = success ]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.5"  # the uv STARTUP_COST_RATIO_CEILING_PER_MILLE was measured under (PDF-134); move only with a re-measurement
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --locked
+      - name: Download the shards
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: engines-shard-*
+          path: shards
+      # Every collected test ran in exactly one shard, no engine-gated skip in any of them, and
+      # the 85% floor over the combined data. The floor alone cannot see a lost shard.
+      - name: Judge the shards together
+        run: make shards-verdict
 
   without-engines:
     name: without-engines
@@ -333,7 +371,7 @@ jobs:
       SERIAL_TIER_MODE: skip  # PDF-185: the serial timing tier runs in the `serial-timing` job, not on this leg
     steps:
       # fetch-depth: 0 is load-bearing here for the IDENTICAL reason it is on
-      # engines-present above: this job runs the whole suite too, so the same two
+      # engines-suite above: this job runs the whole suite too, so the same two
       # commit-anchored provenance arms resolve a sha here, and a depth-1 checkout
       # reds them on the clone rather than on a defect (run 35295764623 again).
       # Fix the checkout, never the assertion.
@@ -541,7 +579,7 @@ jobs:
       # This job is no longer the ONLY place outside a maintainer's own full
       # clone where they run, and it had already stopped being it before this
       # sentence was edited: PDF-34 gave `test` the same depth in the same
-      # breath that it added this job, and `engines-present` /
+      # breath that it added this job, and `engines-suite` /
       # `without-engines` have it now too. The set of jobs where the history
       # arms run is exactly the set this file hands real history to -- there is
       # no other way into it. The opt-in strict posture this comment used to
@@ -627,7 +665,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 is load-bearing here for the identical reason it is on
-      # `docs-gate`, `test`, `engines-present`, `without-engines` and
+      # `docs-gate`, `test`, `engines-suite`, `without-engines` and
       # `secret-scan`: arms in tests/test_website_contract.py read a NAMED
       # COMMIT with `git show` -- PDF-97's rename arms compare the landed
       # roster against 5265850, the commit this cycle started from, and its

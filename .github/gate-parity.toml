@@ -42,7 +42,7 @@
 # file and the workflow ever disagree -- and this file now also sits inside
 # tests/test_gate_parity.py's stale-count guard.
 #
-# Applying this rule to ci.yml yields 24 gating steps across the 14 jobs --
+# Applying this rule to ci.yml yields 25 gating steps across the 15 jobs --
 # reproduced, today and at every commit, by
 # `uv run python scripts/gate_parity.py check`.
 #
@@ -85,28 +85,37 @@ partial = "1 of 8 legs"
 reason = "needs-ci-host"
 note = "the local gate runs ONE interpreter on ONE OS; CI runs 4 x 2. See `make ci PYTHON=<x.y>`."
 
-# --- engines-present -------------------------------------------------------- #
+# --- engines-suite --------------------------------------------------------- #
 
 [[check]]
-job = "engines-present"
+job = "engines-suite"
 step = "tesseract --version && soffice --version"
 local = "engines-gate"
 in_make_ci = false
 reason = "needs-engine-configuration"
 
 [[check]]
-job = "engines-present"
-step = "make cover PYTEST_ARGS=--junitxml=junit-engines-present.xml"
+job = "engines-suite"
+step = "make cover COVER_SHARD=I/N PYTEST_ARGS=--junitxml=junit-engines-present.xml"
 local = "cover"
 in_make_ci = true
-note = "identical command since PDF-28; ci.yml invoked pytest directly until then (changelog.md:123)"
+note = "CI runs the suite in shards (PDF-189); locally `make cover` runs all of it and applies the floor."
+
+# --- engines-present -------------------------------------------------------- #
 
 [[check]]
 job = "engines-present"
-step = "uv run python scripts/assert_skips.py junit-engines-present.xml --expect-zero"
+step = "every engines-suite shard concluded success"
+in_make_ci = false
+reason = "needs-ci-host"
+
+[[check]]
+job = "engines-present"
+step = "make shards-verdict"
 local = "engines-gate"
 in_make_ci = false
 reason = "needs-engine-configuration"
+note = "locally `make engines-gate` arm 1 applies the floor and the zero-skip check to one whole run."
 
 # --- without-engines --------------------------------------------------------- #
 #
@@ -116,7 +125,7 @@ reason = "needs-engine-configuration"
 # the engines HIDDEN, not installed, and tests/conftest.py's PATH shim
 # manufactures that anywhere. `reason` is required only where `local` is absent
 # (scripts/gate_parity.py), and all three name one. A false tag is worse than no
-# tag. The two `engines-present` entries above keep the reason: that job does
+# tag. The `engines-suite` and `engines-present` entries above keep the reason: that job does
 # need the binaries, and `engines-gate` arm 1 genuinely refuses without them.
 
 [[check]]
