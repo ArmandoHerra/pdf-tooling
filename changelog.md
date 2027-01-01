@@ -20,6 +20,12 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-199] Say what happens to a form in the warning of the page commands — 2026-12-31
+
+- The warning that `[PDF-196]` added said of a form that "its fields stay on the pages", and README said the same. For many forms that is not true (`B-709`, ledger `826490169f`). Filled-in values and the names of fields can be missing from the output, and some viewers do not show values that are still there.
+- The warning now says `form (filled-in values can be lost or no longer shown)`. No release had the old words. The output files do not change: `1.6.0` loses the same and does not say so.
+- README now also says that a form button, or another action that is not a plain link, can lead nowhere if it goes straight to a page, that a link to a page that is not in the output leads nowhere, and that `merge --bookmarks preserve` does not keep the colour, the style and the place of a bookmark.
+
 ## [PDF-196] Warn about attachments, bookmarks and forms that a page command drops — 2026-12-31
 
 - `rotate`, `extract`, `delete`, `reorder`, `split`, `merge`, `watermark`, `stamp` and `ocr` build a new document around the pages. They dropped attached files, bookmarks, the form, tags and more, exited 0 and said nothing, in every release so far (`B-694`, ledger `afa7fb57c3`). Now the run names what the output lacks in one line for each input, in `warnings` and on stderr, and `--dry-run` says the same. **The output files do not change.**
