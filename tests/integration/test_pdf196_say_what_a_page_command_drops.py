@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 import pikepdf
+import pypdfium2 as pdfium  # type: ignore[import-untyped]
 import pytest
 from pikepdf import Array, Dictionary, Name, String
 
@@ -45,7 +46,7 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 WORDS: Final[dict[str, str]] = {
     "FILES": "2 attached files",
     "BOOKMARKS": "bookmarks",
-    "FORM": "form (its fields stay on the pages)",
+    "FORM": "form (filled-in values can be lost or no longer shown)",
     "TAGS": "tags",
     "LANGUAGE": "document language",
     "LABELS": "page labels",
@@ -355,6 +356,60 @@ def test_a_part_is_named_for_a_file_that_has_only_that(
         write_pdf(source, [part, "LANGUAGE"])
         named = [line(source, "rotate", listed([part, "LANGUAGE"]))]
         assert run("rotate", PAGE_COMMANDS["rotate"], source).warnings == named
+
+
+def write_filled_in(path: Path, *, above: bool) -> Path:
+    """A text field with a value. Its box, drawn black, is the same object or one below it."""
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(200, 200)).obj
+    black = pdf.make_stream(
+        b"0 g 0 0 100 40 re f",
+        Type=Name.XObject,
+        Subtype=Name.Form,
+        BBox=Array([0, 0, 100, 40]),
+    )
+    field = pdf.make_indirect(Dictionary(FT=Name.Tx, T=String("amount"), V=String("1234567")))
+    box = pdf.make_indirect(Dictionary(Parent=field)) if above else field
+    if above:
+        field.Kids = Array([box])
+    box.Type, box.Subtype, box.P, box.F = Name.Annot, Name.Widget, page, 4
+    box.Rect, box.AP = Array([50, 80, 150, 120]), Dictionary(N=black)
+    page.Annots = Array([box])
+    pdf.Root.AcroForm = Dictionary(Fields=Array([field]))
+    pdf.save(path)
+    return path
+
+
+def name_value_and_look(path: Path) -> tuple[bool, bool, bool]:
+    """Are the name and the value anywhere in the file, and does pdfium draw the box?"""
+    plain = io.BytesIO()
+    with pikepdf.open(path) as pdf:
+        pdf.save(
+            plain,
+            compress_streams=False,
+            object_stream_mode=pikepdf.ObjectStreamMode.disable,
+            stream_decode_level=pikepdf.StreamDecodeLevel.generalized,
+        )
+    document = pdfium.PdfDocument(path)
+    try:
+        document.init_forms()  # without it pdfium never draws a field
+        colour = document[0].render().to_pil().convert("L").getpixel((100, 100))
+    finally:
+        document.close()
+    return b"(amount)" in plain.getvalue(), b"(1234567)" in plain.getvalue(), colour == 0
+
+
+def test_a_filled_in_value_can_be_lost_or_no_longer_shown(run: Command, tmp_path: Path) -> None:
+    """The words on a form are true for both kinds of field.
+
+    `B-698` will keep the fields and make this test fail. The words have to change with it.
+    """
+    for above, after in ((True, (False, False, False)), (False, (True, True, False))):
+        source = write_filled_in(tmp_path / "in.pdf", above=above)
+        assert name_value_and_look(source) == (True, True, True), above
+        seen = run("extract", PAGE_COMMANDS["extract"], source)
+        assert name_value_and_look(tmp_path / "out.pdf") == after, above
+        assert seen.warnings == [line(source, "extract", WORDS["FORM"])], above
 
 
 def test_a_command_that_is_not_in_the_table_warns_about_everything(files: Files) -> None:

@@ -542,7 +542,7 @@ class DocumentPart(StrEnum):
 
     FILES = "attached files"
     BOOKMARKS = "bookmarks"
-    FORM = "form (its fields stay on the pages)"
+    FORM = "form (filled-in values can be lost or no longer shown)"
     TAGS = "tags"
     LANGUAGE = "document language"
     LABELS = "page labels"
