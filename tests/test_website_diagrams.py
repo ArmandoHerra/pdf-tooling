@@ -1000,9 +1000,9 @@ def test_ac22_the_changelog_carries_a_pdf96_entry_directly_below_the_anchor() ->
     anchor_line_end = text.index("\n", anchor_idx) + 1
     remainder = text[anchor_line_end:].lstrip("\n")
     first_line = remainder.splitlines()[0]
-    assert first_line.startswith("## [PDF-189] "), (
-        "the PDF-189 entry must be the first heading directly below the anchor line"
+    assert first_line.startswith("## [PDF-196] "), (
+        "the PDF-196 entry must be the first heading directly below the anchor line"
     )
-    assert re.match(r"^## \[PDF-189\] .+ — \d{4}-\d{2}-\d{2}$", first_line), (
+    assert re.match(r"^## \[PDF-196\] .+ — \d{4}-\d{2}-\d{2}$", first_line), (
         f"changelog heading does not match the required format: {first_line!r}"
     )

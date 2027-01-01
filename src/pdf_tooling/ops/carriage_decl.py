@@ -1,20 +1,23 @@
-"""PDF-108/PDF-115 -- the carriage declaration DATA, stdlib-only.
+"""PDF-108/PDF-115/PDF-196 -- the carriage declaration DATA.
 
 What each verb carries, as data keyed by the verb name the envelope spells.
 It lives apart from :mod:`pdf_tooling.ops.carriage` so the CLI can derive the
 ``--allow-decrypted-output`` flag from it at ``--help`` time without loading the
-facts reader (PDF-108 AC17: ``--help`` never loads ``ops.carriage``). This module
-imports nothing first-party; :mod:`pdf_tooling.ops.carriage` re-exports every
+facts reader (PDF-108 AC17: ``--help`` never loads ``ops.carriage``). The one thing
+it takes from this package is :class:`~pdf_tooling.ports.structure.DocumentPart`, from a
+module that ``--help`` loads anyway. :mod:`pdf_tooling.ops.carriage` re-exports every
 name so existing importers are unchanged.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
+
+from pdf_tooling.ports.structure import DocumentPart
 
 __all__ = [
     "CARRIAGE",
@@ -34,6 +37,8 @@ class Drop(StrEnum):
     """Carried from the first source of the run only (``merge``)."""
     PURPOSE = "purpose"
     """Changing it is the verb's whole job (``encrypt``/``decrypt``)."""
+    PARTLY = "partly"
+    """The run says what it kept (``merge``'s bookmarks, see ``--bookmarks``)."""
     NA = "n/a"
 
 
@@ -44,6 +49,8 @@ class Carriage:
     encryption: Drop
     info: Drop
     xmp: Drop
+    parts: Mapping[DocumentPart, Drop]
+    """PDF-196: one cell for each :class:`DocumentPart`."""
     reason: str
     sources: tuple[str, ...] = ()
     """Option PARAMETERS (not flag spellings) that name a secondary input document
@@ -51,36 +58,45 @@ class Carriage:
     PDF-115 X-1014(a): such a source is gated exactly like a positional operand."""
 
 
+def _parts(drop: Drop, **cells: Drop) -> dict[DocumentPart, Drop]:
+    """*drop* for every part, except the *cells* that are named."""
+    return {part: cells.get(part.name, drop) for part in DocumentPart}
+
+
 _REBUILD: Final[Carriage] = Carriage(
     Drop.DROPS,
     Drop.CARRIES,
     Drop.CARRIES,
+    _parts(Drop.DROPS),
     "rebuilds the document page by page; /Info and XMP are carried from the source, "
-    "encryption is not",
+    "encryption and the parts of the document are not",
 )
 _MERGE: Final[Carriage] = Carriage(
     Drop.DROPS,
     Drop.FIRST,
     Drop.FIRST,
+    _parts(Drop.DROPS, BOOKMARKS=Drop.PARTLY),
     "rebuilds the document page by page; the first input's /Info and XMP are carried, "
-    "the other inputs' are not, and encryption is not",
+    "the other inputs' are not, nor are encryption and the parts of the document",
 )
 _REWRITE: Final[Carriage] = Carriage(
     Drop.DROPS,
     Drop.CARRIES,
     Drop.CARRIES,
+    _parts(Drop.CARRIES),
     "rewrites the document in place of structure; /Info and XMP survive, encryption does not",
 )
 _CRYPTO: Final[Carriage] = Carriage(
     Drop.PURPOSE,
     Drop.CARRIES,
     Drop.CARRIES,
+    _parts(Drop.CARRIES),
     "changes encryption by design; /Info and XMP survive",
 )
 
 
 def _na(reason: str) -> Carriage:
-    return Carriage(Drop.NA, Drop.NA, Drop.NA, reason)
+    return Carriage(Drop.NA, Drop.NA, Drop.NA, _parts(Drop.NA), reason)
 
 
 _NO_PDF_OPERAND: Final[str] = "no PDF operand"
@@ -128,7 +144,11 @@ CARRIAGE: Final[dict[str, Carriage]] = {
 #: A verb the table does not know drops everything. Silence is the failure
 #: this seam exists to prevent, so the default is the loud one.
 _UNDECLARED: Final[Carriage] = Carriage(
-    Drop.DROPS, Drop.DROPS, Drop.DROPS, "undeclared verb: assumed to drop everything"
+    Drop.DROPS,
+    Drop.DROPS,
+    Drop.DROPS,
+    _parts(Drop.DROPS),
+    "undeclared verb: assumed to drop everything",
 )
 
 

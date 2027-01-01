@@ -32,11 +32,13 @@ never a ``qpdf`` CLI shell-out, which HC-1 forbids even for a convenience.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import io
 import re
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypedDict, TypeVar
 
 from pdf_tooling.adapters import AdapterProbe, package_probe, restore_standard_streams
 from pdf_tooling.errors import AuthError, FailureError
@@ -46,8 +48,10 @@ from pdf_tooling.ports.structure import (
     PERMISSION_TOKENS,
     CarriageFacts,
     CompressOutcome,
+    DocumentPart,
     EncryptionFacts,
     ImageXObjectFacts,
+    NameUse,
     RepairOutcome,
     StructuralFacts,
     algorithm_name,
@@ -412,6 +416,7 @@ class PikepdfStructureAdapter:
                 info_keys=frozenset(info_keys),
                 producer=producer,
                 has_xmp="/Metadata" in pdf.Root,
+                **_document_parts(pdf),
             )
 
     def read_encryption(self, data: bytes, password: Secret | None) -> EncryptionFacts:
@@ -666,6 +671,436 @@ def _clean_warning(raw: str) -> str:
     """
     match = _WARNING_PREFIX_RE.match(raw)
     return match.group(1) if match else raw
+
+
+# --------------------------------------------------------------------------- #
+# PDF-196 -- which parts a document has around its pages, for the carriage warning
+# --------------------------------------------------------------------------- #
+# A page command builds a new document and leaves these parts behind, so the run says
+# so. An entry that is empty, of a wrong type, or holds the default value is not a part.
+# A part that cannot be read is reported, without a number: a warning too many is better
+# than a silent loss. Nothing here raises. For one part, no more than `_PARTS_LIMIT` entries
+# are read, over all its lists and trees together. That also ends a loop.
+
+_T = TypeVar("_T")
+_U = TypeVar("_U")
+
+#: How many entries are read for one part. Beyond it, there is no number.
+_PARTS_LIMIT: Final[int] = 20_000
+
+#: The entries of the catalog that a part below reads, or that say nothing about the content.
+_KNOWN_ENTRIES: Final[frozenset[str]] = frozenset(
+    {
+        "/AA",
+        "/AF",
+        "/AcroForm",
+        "/Dests",
+        "/Extensions",
+        "/Lang",
+        "/MarkInfo",
+        "/Metadata",
+        "/Names",
+        "/OCProperties",
+        "/OpenAction",
+        "/Outlines",
+        "/OutputIntents",
+        "/PageLabels",
+        "/PageLayout",
+        "/PageMode",
+        "/Pages",
+        "/StructTreeRoot",
+        "/Type",
+        "/Version",
+        "/ViewerPreferences",
+    }
+)
+
+#: What a viewer does without the entry. ``False`` counts too.
+_VIEW_DEFAULTS: Final[frozenset[str]] = frozenset(
+    {"/UseNone", "/SinglePage", "/L2R", "/CropBox", "/AppDefault"}
+)
+
+
+class _Parts(TypedDict):
+    """The fields of ``CarriageFacts`` that :func:`_document_parts` reads."""
+
+    parts: frozenset[DocumentPart] | None
+    file_count: int | None
+    bookmark_count: int | None
+    link_pages: frozenset[int] | None
+    link_names: Mapping[bytes, NameUse]
+    page_count: int
+
+
+class _TooMany(Exception):
+    """There is more than :data:`_PARTS_LIMIT`."""
+
+
+class _Count:
+    """Counts what is read for one part, and ends the reading at the limit."""
+
+    def __init__(self) -> None:
+        self._left = _PARTS_LIMIT
+
+    def add(self, number: int = 1) -> None:
+        self._left -= number
+        if self._left < 0:
+            raise _TooMany
+
+
+def _dictionary(value: Any) -> Any:
+    """*value* if it is a dictionary, else ``None``."""
+    import pikepdf
+
+    return value if isinstance(value, pikepdf.Dictionary) else None
+
+
+def _array(value: Any) -> Any:
+    """*value* if it is an array, else an empty tuple."""
+    import pikepdf
+
+    return value if isinstance(value, pikepdf.Array) else ()
+
+
+def _name(value: Any, count: _Count) -> str | None:
+    """*value* if it is a name. A long one counts as many: a file can use it many times."""
+    import pikepdf
+
+    if not isinstance(value, pikepdf.Name):
+        return None
+    text = str(value)
+    count.add(len(text) // 1000)
+    return text
+
+
+def _holds(value: Any) -> bool:
+    """Whether an entry says anything: not null, false, or empty."""
+    import pikepdf
+
+    if isinstance(value, pikepdf.Array | pikepdf.Dictionary):
+        return len(value) > 0
+    if isinstance(value, pikepdf.String):
+        return len(bytes(value)) > 0
+    if isinstance(value, pikepdf.Boolean):
+        return bool(value)
+    return value is not None
+
+
+def _in_trees(roots: Iterable[Any], count: _Count) -> Iterator[Any]:
+    """The values of name trees, which share one *count*."""
+    for root in roots:
+        waiting = [root]
+        while waiting:
+            count.add()
+            if (node := _dictionary(waiting.pop())) is None:
+                continue
+            entries, kids = _array(node.get("/Names")), _array(node.get("/Kids"))
+            count.add(len(entries) // 2 + len(kids))
+            for place in range(1, len(entries), 2):
+                if (value := entries[place]) is not None:
+                    yield value
+            waiting.extend(kids[place] for place in reversed(range(len(kids))))
+
+
+def _any_in_trees(roots: Iterable[Any]) -> bool:
+    return next(_in_trees(roots, _Count()), None) is not None
+
+
+def _files(root: Any, names: Any) -> int:
+    """Attached files: the name tree, and the associated files that are not in it."""
+    count = _Count()
+    associated = _array(root.get("/AF"))
+    count.add(len(associated))
+    listed = (_dictionary(associated[place]) for place in range(len(associated)))
+    indirect: set[tuple[int, int]] = set()
+    direct = 0
+    for value in (
+        *_in_trees([names.get("/EmbeddedFiles")], count),
+        *(value for value in listed if value is not None),
+    ):
+        if value.is_indirect:
+            indirect.add(value.objgen)
+        else:
+            direct += 1
+    return len(indirect) + direct
+
+
+def _bookmarks(root: Any) -> int:
+    """All bookmarks, nested ones included."""
+    count = _Count()
+    outlines = _dictionary(root.get("/Outlines"))
+    first = None if outlines is None else _dictionary(outlines.get("/First"))
+    waiting = [] if first is None else [first]
+    found = 0
+    while waiting:
+        count.add()
+        found += 1
+        entry = waiting.pop()
+        for key in ("/Next", "/First"):
+            if (following := _dictionary(entry.get(key))) is not None:
+                waiting.append(following)
+    return found
+
+
+def _form(root: Any) -> bool:
+    form = _dictionary(root.get("/AcroForm"))
+    return form is not None and (len(_array(form.get("/Fields"))) > 0 or _holds(form.get("/XFA")))
+
+
+def _tags(root: Any) -> bool:
+    tree = _dictionary(root.get("/StructTreeRoot"))
+    return tree is not None and _holds(tree.get("/K"))
+
+
+def _labels(root: Any) -> bool:
+    """Page labels other than 1, 2, 3 and so on, which a page has without them."""
+    labels = _dictionary(root.get("/PageLabels"))
+    if labels is None:
+        return False
+    entries = _array(labels.get("/Nums"))
+    if len(entries) == 2 and entries[0] == 0 and "/Kids" not in labels:
+        style = _dictionary(entries[1])
+        if style is not None and style.get("/S") == "/D":
+            return _holds(style.get("/P")) or style.get("/St", 1) != 1
+    return len(entries) > 0 or len(_array(labels.get("/Kids"))) > 0
+
+
+def _layers(root: Any) -> bool:
+    layers = _dictionary(root.get("/OCProperties"))
+    return layers is not None and len(_array(layers.get("/OCGs"))) > 0
+
+
+def _opening(root: Any) -> DocumentPart | None:
+    """What /OpenAction is: a script, a page to open at, or something else."""
+    target = root.get("/OpenAction")
+    if (action := _dictionary(target)) is not None:
+        if action.get("/S") == "/JavaScript":
+            return DocumentPart.SCRIPTS
+        if action.get("/S") != "/GoTo" or "/Next" in action:
+            return DocumentPart.OTHER if _holds(action) else None
+        target = action.get("/D")
+    place = _array(target)
+    if len(place) > 1 and place[1] == "/XYZ" and _is_first_page(root, place[0]):
+        if all(place[n] is None or place[n] == 0 for n in range(2, min(len(place), 5))):
+            return None  # the top of the first page, where a viewer opens anyway
+    return DocumentPart.OPENING if _holds(target) else None
+
+
+def _is_first_page(root: Any, page: Any) -> bool:
+    node = root.get("/Pages")
+    for _ in range(50):
+        found = _dictionary(node)
+        if found is None:
+            return False
+        if "/Kids" not in found:
+            return bool(found.is_indirect and _dictionary(page) and found.objgen == page.objgen)
+        kids = _array(found.get("/Kids"))
+        node = kids[0] if len(kids) else None
+    return False
+
+
+def _view(root: Any) -> bool:
+    import pikepdf
+
+    values = [root.get("/PageMode"), root.get("/PageLayout")]
+    if (preferences := _dictionary(root.get("/ViewerPreferences"))) is not None:
+        if len(preferences) > _PARTS_LIMIT:
+            return True
+        values += [value for key, value in preferences.items() if (key, value) != ("/NumCopies", 1)]
+    return any(
+        _holds(value) and not (isinstance(value, pikepdf.Name) and str(value) in _VIEW_DEFAULTS)
+        for value in values
+    )
+
+
+def _other(root: Any, names: Any) -> bool:
+    if len(root) > _PARTS_LIMIT or len(names) > _PARTS_LIMIT:
+        return True
+    if any(key not in _KNOWN_ENTRIES and _holds(root.get(key)) for key in root.keys()):
+        return True
+    known = ("/Dests", "/EmbeddedFiles", "/JavaScript")
+    return _any_in_trees(names.get(key) for key in names.keys() if key not in known)
+
+
+class _Links(NamedTuple):
+    """The links by name of a document, as in ``CarriageFacts``."""
+
+    pages: frozenset[int]
+    names: Mapping[bytes, NameUse]
+    page_count: int
+
+
+def _links(pdf: pikepdf.Pdf) -> _Links:
+    """Which links by name the page commands break, and which names links use.
+
+    A page command keeps a name only for a plain link: a note of the type /Link with the
+    name in its /Dest or its own action. With a /Dests entry in the catalog, the older way
+    to store names, it keeps none.
+    """
+    import pikepdf
+
+    root: Any = pdf.Root
+    older: Any = _dictionary(root.get("/Dests")) or {}
+    in_tree = "/Dests" in (_dictionary(root.get("/Names")) or {})
+    if not in_tree and not len(older):
+        return _Links(frozenset(), {}, 0)
+    keeps = "/Dests" not in root
+    count = _Count()
+    broken: set[int] = set()
+    names: dict[bytes, tuple[set[int], set[int]]] = {}
+    number = 0
+    for number, page in enumerate(pdf.pages, start=1):
+        count.add()
+        for target, plain in _targets(page.obj, count):
+            if isinstance(target, pikepdf.String) and in_tree:
+                raw = bytes(target)
+                count.add(len(raw) // 1000)
+                text = _text(target, raw)
+                kept = plain and keeps and text is not None
+                if text is not None:
+                    digest = hashlib.blake2b(text.encode(), digest_size=16).digest()
+                    pages, kept_pages = names.setdefault(digest, (set(), set()))
+                    pages.add(number)
+                    if kept:
+                        kept_pages.add(number)
+                # The name is written anew, and a link finds it only by the same bytes.
+                if not kept or text is None or _written_anew(text) != raw:
+                    broken.add(number)
+            elif (key := _name(target, count)) is not None and key in older:
+                broken.add(number)
+    uses = {key: NameUse(frozenset(on), frozenset(kept)) for key, (on, kept) in names.items()}
+    return _Links(frozenset(broken), uses, number)
+
+
+def _targets(page: Any, count: _Count) -> Iterator[tuple[Any, bool]]:
+    """Where the links of a page lead, and whether each is a plain link."""
+    yield from _action_targets(_own_actions(page, count), count)
+    notes = _array(page.get("/Annots"))
+    for place in range(len(notes)):
+        count.add()
+        if (note := _dictionary(notes[place])) is None:
+            continue
+        is_link = _name(note.get("/Subtype"), count) == "/Link"
+        yield note.get("/Dest"), is_link and "/A" not in note
+        yield from _action_targets([note.get("/A")], count, plain=is_link)
+        yield from _action_targets(_own_actions(note, count), count)
+
+
+def _own_actions(holder: Any, count: _Count) -> list[Any]:
+    """The actions in /AA of a page or a note."""
+    if (actions := _dictionary(holder.get("/AA"))) is None:
+        return []
+    count.add(len(actions))
+    return [actions.get(key) for key in actions.keys()]
+
+
+def _action_targets(
+    actions: list[Any], count: _Count, *, plain: bool = False
+) -> Iterator[tuple[Any, bool]]:
+    """Where *actions* lead, and the ones in their /Next. Only the first can be plain."""
+    waiting = actions
+    while waiting:
+        if (action := _dictionary(waiting.pop())) is None:
+            continue
+        if _name(action.get("/S"), count) == "/GoTo":
+            yield action.get("/D"), plain
+        plain = False
+        following = action.get("/Next")
+        if _dictionary(following) is not None:
+            following = [following]
+        elif len(following := _array(following)) == 0:
+            continue
+        count.add(len(following))
+        waiting.extend(following[place] for place in range(len(following)))
+
+
+def _written_anew(text: str) -> bytes:
+    """The bytes that the name *text* has in an output."""
+    import pikepdf
+
+    try:
+        return bytes(pikepdf.String(text))
+    except pikepdf.PdfError as error:
+        raise FailureError(f"could not write a link name: {error}") from error
+
+
+def _text(value: Any, raw: bytes) -> str | None:
+    """The string *value* as text, or ``None`` where the page commands see only bytes."""
+    marked = raw.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE))
+    if not marked and (0 in raw or 0x16 in raw):
+        return None
+    try:
+        text = str(value)
+    except UnicodeDecodeError:
+        return None
+    return None if "\ufffd" in text else text
+
+
+def _asked(question: Callable[[], _T], unknown: _U) -> _T | _U:
+    try:
+        return question()
+    except Exception:  # noqa: BLE001 -- not readable is not the same as not there
+        return unknown
+
+
+def _document_parts(pdf: pikepdf.Pdf) -> _Parts:
+    """The parts *pdf* has, and what the warning counts.
+
+    This never raises. The caller has read by now whether the file is encrypted, and the
+    refusal of a decrypted output needs that, whatever goes wrong here.
+    """
+    import pikepdf
+
+    # Otherwise each look at a number makes a `Decimal` of it, and a file can name one
+    # very long number many times.
+    try:
+        with pikepdf.explicit_conversion():
+            return _read_document_parts(pdf)
+    except Exception:  # noqa: BLE001 -- the parts are not known; all else stays as read
+        return _Parts(
+            parts=None,
+            file_count=None,
+            bookmark_count=None,
+            link_pages=None,
+            link_names={},
+            page_count=0,
+        )
+
+
+def _read_document_parts(pdf: pikepdf.Pdf) -> _Parts:
+    root: Any = pdf.Root
+    names: Any = _dictionary(root.get("/Names")) or {}
+    file_count = _asked(lambda: _files(root, names), None)
+    bookmark_count = _asked(lambda: _bookmarks(root), None)
+    links = _asked(lambda: _links(pdf), None)
+    opening = _asked(lambda: _opening(root), DocumentPart.OTHER)
+    questions: dict[DocumentPart, Callable[[], bool]] = {
+        DocumentPart.FILES: lambda: file_count != 0,
+        DocumentPart.BOOKMARKS: lambda: bookmark_count != 0,
+        DocumentPart.FORM: lambda: _form(root),
+        DocumentPart.TAGS: lambda: _tags(root),
+        DocumentPart.LANGUAGE: lambda: _holds(root.get("/Lang")),
+        DocumentPart.LABELS: lambda: _labels(root),
+        DocumentPart.SCRIPTS: lambda: (
+            opening is DocumentPart.SCRIPTS
+            or _holds(_dictionary(root.get("/AA")))
+            or _any_in_trees([names.get("/JavaScript")])
+        ),
+        DocumentPart.INTENTS: lambda: len(_array(root.get("/OutputIntents"))) > 0,
+        DocumentPart.LAYERS: lambda: _layers(root),
+        DocumentPart.LINKS: lambda: links is None or len(links.pages) > 0,
+        DocumentPart.OTHER: lambda: opening is DocumentPart.OTHER or _other(root, names),
+        DocumentPart.OPENING: lambda: opening is DocumentPart.OPENING,
+        DocumentPart.VIEW: lambda: _view(root),
+    }
+    return _Parts(
+        parts=frozenset(part for part, question in questions.items() if _asked(question, True)),
+        file_count=file_count,
+        bookmark_count=bookmark_count,
+        link_pages=None if links is None else links.pages,
+        link_names={} if links is None else links.names,
+        page_count=0 if links is None else links.page_count,
+    )
 
 
 # There is deliberately NO `read_document_info` here, and no stub raising

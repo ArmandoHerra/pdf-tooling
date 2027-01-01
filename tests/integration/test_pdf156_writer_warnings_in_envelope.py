@@ -403,6 +403,11 @@ def dns(cwd: Path, name: str) -> str:
     return f"{name}: did not shrink ({size} -> {size} bytes)"
 
 
+def no_bookmarks(verb: str) -> str:
+    """PDF-196's line for ``multi.pdf``, which has bookmarks."""
+    return f"multi.pdf: {verb} does not carry the input's bookmarks to its output"
+
+
 def stderr_text(*messages: str) -> str:
     return "".join(f"{STDERR_PREFIX}{message}\n" for message in messages)
 
@@ -554,6 +559,8 @@ def _base_entries(leaf: str, cwd: Path) -> list[str]:
         return [dns(cwd, "good.pdf")]
     if leaf == "merge":
         return [MERGE_INFO_ENTRY]
+    if leaf in ("delete", "extract", "reorder", "split"):
+        return [no_bookmarks(leaf)]
     return []
 
 
@@ -670,7 +677,7 @@ def test_ac7_batch_and_out_dir(world: World) -> None:
         ("split", "multi.pdf", "--each-page", "--out-dir", "L", "--name", "p-{page}.{ext}"), cell
     )
     assert split.rc == 0
-    assert split.warnings == parts
+    assert split.warnings == [no_bookmarks("split"), *parts]
 
     # partial failure: base shape is items[0] ok, items[1] not ok, rc 1
     cell = world.cell()

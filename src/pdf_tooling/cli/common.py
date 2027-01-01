@@ -1570,10 +1570,9 @@ def _attach(
             # popped so the verb function never sees an unexpected keyword.
             if not kwargs.pop(DECRYPTED_OUTPUT_PARAM, False):
                 refuse_decrypted_output(_verb_name(ctx), _operands(ctx, kwargs))
-            else:
-                # Opt-in: the gate is skipped, so the secondary source's fact is
-                # fed to W-ENC here, through the same `record` read.
-                record_sources(_verb_name(ctx), _sources(ctx, kwargs))
+            # The run also has to say what it does not carry of a secondary source:
+            # its encryption, and its layer settings (PDF-196). The same `record` read.
+            record_sources(_verb_name(ctx), _sources(ctx, kwargs))
             return func(**kwargs)
         finally:
             reset_publish_hook(publish_token)

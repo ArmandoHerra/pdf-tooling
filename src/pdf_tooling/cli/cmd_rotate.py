@@ -74,6 +74,9 @@ are carried to the output unchanged. An encrypted input is refused unless
 --allow-decrypted-output is given, in which case it is written unencrypted and
 the run says so in its warnings.
 
+Attached files, bookmarks, tags, the form and other document-level content are
+dropped, and the run names them in a warning.
+
 DESTINATIONS. -O writes one file (multiple inputs sharing one -O is an arity
 error, exit 2 -- use --out-dir instead). --out-dir writes one file per input,
 named by --name (default '{{stem}}.{{ext}}'). --in-place overwrites each input,

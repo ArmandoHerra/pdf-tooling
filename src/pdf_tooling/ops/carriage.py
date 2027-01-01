@@ -4,8 +4,9 @@ A PDF-writing verb that rebuilds or rewrites its operand does not always
 carry everything the operand held. Thirteen verbs write a **plaintext**
 output from an encrypted input. Since PDF-116 the nine page-rebuild verbs carry
 the document's ``/Info`` and XMP packet (``merge``: the first input's only), so
-what is still dropped is encryption and ``merge``'s later inputs' metadata. This
-module is the DESCRIPTIVE half only: every such write says what it dropped,
+what is still dropped is encryption, ``merge``'s later inputs' metadata, and the parts
+of the document around its pages, such as attached files, bookmarks and the form
+(PDF-196). This module is the DESCRIPTIVE half only: every such write says what it dropped,
 in the existing ``warnings`` array and on stderr, and ``--dry-run`` says the
 same thing word for word. Whether the product should carry or refuse is a
 separate, normative decision this module does not make.
@@ -33,10 +34,12 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Final
 
 from pdf_tooling.errors import DecryptedOutputRefusedError, PdfToolingError
 from pdf_tooling.models import OperationResult
@@ -49,7 +52,7 @@ from pdf_tooling.ops.carriage_decl import (
     undeclared,
 )
 from pdf_tooling.ops.pagerange import is_valid_spec
-from pdf_tooling.ports.structure import CarriageFacts, require_encryption
+from pdf_tooling.ports.structure import CarriageFacts, DocumentPart, require_encryption
 from pdf_tooling.safety.paths import canonical, classify_operand, read_source_bytes
 from pdf_tooling.safety.writer_warnings import writer_warnings
 
@@ -65,6 +68,8 @@ __all__ = [
     "open_ledger",
     "publish_writer_warnings",
     "record",
+    "record_kept_bookmarks",
+    "record_pages",
     "record_sources",
     "refuse_decrypted_output",
     "split_operand",
@@ -91,9 +96,13 @@ class _Ledger:
 
     facts: dict[Path, CarriageFacts] = field(default_factory=dict)
     spelled: dict[str, Path] = field(default_factory=dict)
-    #: A declared secondary source (``stamp --from``) as typed, recorded under the
-    #: opt-in so :func:`amend` can name it in W-ENC. It is not an item's ``input``.
+    #: A declared secondary source (``stamp --from``) as typed, so that :func:`amend`
+    #: can name it (:func:`source_warnings`). It is not an item's ``input``.
     secondary: list[str] = field(default_factory=list)
+    #: PDF-196: the pages a run writes, if the operation said so, and the bookmarks it
+    #: keeps. A source that is not in ``pages`` has all its pages written.
+    pages: dict[Path, set[int]] = field(default_factory=dict)
+    bookmarks: dict[Path, set[int]] = field(default_factory=dict)
 
 
 #: ``None`` outside a CLI invocation, so a direct ``ops`` call records nothing
@@ -117,7 +126,8 @@ def record(source: Path) -> None:
     runs before either returns early and before any write: the fact captured
     is the pre-image even under ``--in-place``. It never resolves or reads a
     password, and it never raises -- a non-PDF or damaged operand records
-    nothing and the verb's own error path owns it.
+    no facts and the verb's own error path owns it. If the verb can read it all the
+    same, :func:`amend` says that it was not checked (PDF-196).
     """
     ledger = _LEDGER.get()
     if ledger is None:
@@ -130,10 +140,32 @@ def record(source: Path) -> None:
         if key in ledger.facts:
             ledger.spelled.setdefault(str(source), key)
             return
-        ledger.facts[key] = require_encryption().read_carriage_facts(read_source_bytes(source))
+        # First, so that a source with a spelling and no facts is one that could not be read.
         ledger.spelled.setdefault(str(source), key)
+        ledger.facts[key] = require_encryption().read_carriage_facts(read_source_bytes(source))
     except Exception as error:  # noqa: BLE001 - this seam must never raise
         _LOG.debug("carriage: no fact recorded for a source: %s", type(error).__name__)
+
+
+def _add(kept: dict[Path, set[int]], ledger: _Ledger, source: Path, items: Iterable[int]) -> None:
+    key = ledger.spelled.get(str(source))
+    if key is not None:
+        kept.setdefault(key, set()).update(items)
+
+
+def record_pages(source: Path, numbers: Iterable[int]) -> None:
+    """Say which 1-based pages of *source* the run writes, or would write (PDF-196).
+
+    For an operation that can leave pages out. Two calls for one source add up.
+    """
+    if (ledger := _LEDGER.get()) is not None:
+        _add(ledger.pages, ledger, source, numbers)
+
+
+def record_kept_bookmarks(source: Path, places: Iterable[int]) -> None:
+    """Say which bookmarks of *source* the output has, by their place in the top level."""
+    if (ledger := _LEDGER.get()) is not None:
+        _add(ledger.bookmarks, ledger, source, places)
 
 
 # --------------------------------------------------------------------------- #
@@ -170,37 +202,161 @@ def carriage_warnings(
     *,
     in_place: bool = False,
     first: bool = True,
+    pages: Collection[int] | None = None,
+    kept_bookmarks: int = 0,
+    mixed_up: bool = False,
 ) -> tuple[str, ...]:
     """The warnings for one source of one *verb*, in D2's exact (tense-neutral) text.
 
     *label* is the operand exactly as the item publishes it. W-ENC comes
     before W-META; at most one of each. A ``FIRST`` dimension counts as carried
-    when *first* and as dropped otherwise.
+    when *first* and as dropped otherwise. *pages* are the pages that are written,
+    ``None`` for all, and *kept_bookmarks* counts for a ``PARTLY`` dimension.
+    *mixed_up* is whether :func:`_mixed_up` has this source.
     """
     declared = CARRIAGE.get(verb, _UNDECLARED)
     out: list[str] = list(encryption_warning(verb, label, facts, in_place=in_place))
 
-    info_dropping = _drops(declared.info, first)
-    xmp_dropping = _drops(declared.xmp, first)
-    if not (info_dropping or xmp_dropping):
-        return tuple(out)
-    if not facts.readable:
-        out.append(
-            f"{label}: {verb} carries no document /Info or XMP metadata packet to its "
-            "output; the input needs a password to read, so whether it has either "
-            "was not checked"
+    metadata = [
+        (name, held)
+        for name, dimension, held in (
+            ("document /Info", declared.info, dropped_info(facts)),
+            ("XMP metadata packet", declared.xmp, bool(facts.has_xmp)),
         )
+        if _drops(dimension, first)
+    ]
+    if not facts.readable or facts.parts is None:
+        names = [name for name, held in metadata if held or not facts.readable]
+        if facts.readable and names:
+            out.append(_lost(label, verb, names))
+            names = []
+        lost = [part for part in DocumentPart if declared.parts[part] is Drop.DROPS]
+        if lost:
+            names += [_short(part) for part in lost[:4]]  # the first four are enough
+            names.append("other document-level content")
+        if names:
+            out.append(_not_checked(label, verb, facts, names))
         return tuple(out)
-    parts: list[str] = []
-    if info_dropping and dropped_info(facts):
-        parts.append("document /Info")
-    if xmp_dropping and facts.has_xmp:
-        parts.append("XMP metadata packet")
+    parts = [name for name, held in metadata if held]
+    for part in DocumentPart:
+        if mixed_up and part is DocumentPart.LINKS:
+            parts.append(_LINKS_MIXED_UP)
+        elif part in facts.parts and (parts or part not in _QUIET):
+            text = _dropped_part(part, declared.parts[part], facts, pages, kept_bookmarks)
+            if text is not None:
+                parts.append(text)
     if parts:
-        out.append(
-            f"{label}: {verb} does not carry the input's {' and '.join(parts)} to its output"
-        )
+        out.append(_lost(label, verb, parts))
     return tuple(out)
+
+
+def source_warnings(verb: str, label: str, facts: CarriageFacts) -> tuple[str, ...]:
+    """The warnings for a declared secondary source (``stamp --from``).
+
+    Only the drawing of its page is wanted, so attachments, bookmarks and so on are not
+    missed. Its layer settings are: without them a hidden layer in the drawing can show.
+    """
+    out = list(encryption_warning(verb, label, facts))
+    layers = DocumentPart.LAYERS
+    if not facts.readable or facts.parts is None:
+        out.append(_not_checked(label, verb, facts, [_short(layers)]))
+    elif layers in facts.parts:
+        out.append(_lost(label, verb, [layers.value]))
+    return tuple(out)
+
+
+def _lost(label: str, verb: str, names: Sequence[str]) -> str:
+    return f"{label}: {verb} does not carry the input's {_listed(names)} to its output"
+
+
+def _not_checked(label: str, verb: str, facts: CarriageFacts, names: Sequence[str]) -> str:
+    locked = facts.encrypted and not facts.readable
+    why = "needs a password to read" if locked else "could not be read fully"
+    return (
+        f"{label}: {verb} does not carry an input's {_listed(names)} to its output; "
+        f"this input {why}, so whether it has any was not checked"
+    )
+
+
+def _short(part: DocumentPart) -> str:
+    """The words for *part*, without what is in brackets."""
+    return part.partition(" (")[0]
+
+
+#: A source that the verb could read and :func:`record` could not (PDF-196).
+_UNREAD: Final = CarriageFacts(
+    encrypted=False, readable=False, info_keys=None, producer=None, has_xmp=None
+)
+
+#: Named only next to something else that is dropped.
+_QUIET: Final = frozenset({DocumentPart.OPENING, DocumentPart.VIEW})
+
+
+#: Other words for :attr:`DocumentPart.LINKS`.
+_LINKS_NOT_CHECKED: Final = "link names (not all links could be checked)"
+_LINKS_MIXED_UP: Final = "link names (links that use them can lead to a page of another input)"
+
+
+def _written(numbers: frozenset[int], pages: Collection[int] | None) -> bool:
+    """Whether one of the pages *numbers* is written; *pages* as in the above."""
+    return bool(numbers) if pages is None else not numbers.isdisjoint(pages)
+
+
+def _mixed_up(ledger: _Ledger, sources: Iterable[Path]) -> set[Path]:
+    """Of the *sources* of one output, those whose links can lead to a page of another.
+
+    If links of several sources use the same name, the output has it once: from the first
+    source with a link that keeps it, or from a later one if that page is left out. A
+    source that is given in parts loses it too, if the page is in another part.
+    """
+    users: dict[bytes, list[Path]] = {}
+    times = Counter(sources)
+    for source in times:
+        if (facts := ledger.facts.get(source)) is not None:
+            for name, use in facts.link_names.items():
+                if _written(use.pages, ledger.pages.get(source)):
+                    users.setdefault(name, []).append(source)
+    found: set[Path] = set()
+    for name, using in users.items():
+        for source in using if len(using) > 1 else ():
+            facts, pages = ledger.facts[source], ledger.pages.get(source)
+            if _written(facts.link_names[name].kept_pages, pages):
+                whole = times[source] == 1 and (pages is None or len(pages) == facts.page_count)
+                found.update(other for other in using if not whole or other != source)
+                break
+    return found
+
+
+def _dropped_part(
+    part: DocumentPart,
+    declared: Drop,
+    facts: CarriageFacts,
+    pages: Collection[int] | None,
+    kept_bookmarks: int,
+) -> str | None:
+    """How the warning names *part*, or ``None`` if the run does not drop it."""
+    if declared not in (Drop.DROPS, Drop.PARTLY):
+        return None
+    if declared is Drop.PARTLY and kept_bookmarks:
+        if facts.bookmark_count is None:
+            return "other bookmarks"
+        lost = facts.bookmark_count - kept_bookmarks
+        return _counted(lost, "other bookmark") if lost > 0 else None
+    if part is DocumentPart.LINKS:
+        if facts.link_pages is None:
+            return _LINKS_NOT_CHECKED
+        return part.value if _written(facts.link_pages, pages) else None
+    if part is DocumentPart.FILES and facts.file_count is not None:
+        return _counted(facts.file_count, "attached file")
+    return part.value
+
+
+def _counted(number: int, noun: str) -> str:
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
+def _listed(names: Sequence[str]) -> str:
+    return " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
 
 
 def _source_key(ledger: _Ledger, raw: str) -> Path | None:
@@ -224,7 +380,8 @@ def _source_key(ledger: _Ledger, raw: str) -> Path | None:
             return key
     for text in candidates:
         key = canonical(text)
-        if key in ledger.facts:
+        # The second: a source that could not be read has a spelling and no facts.
+        if key in ledger.facts or key in ledger.spelled.values():
             return key
     return None
 
@@ -274,13 +431,19 @@ def amend(result: OperationResult) -> OperationResult:
     source however many outputs it fed.
     """
     ledger = _LEDGER.get()
-    if ledger is None or not ledger.facts:
+    if ledger is None or not ledger.spelled:
         return result
     seen: set[Path] = set()
     extra: list[str] = []
     # `merge` publishes one item per argv input, in order (all ok or none), so
     # the first item's source is the donor whose metadata was carried.
     first_key = _source_key(ledger, result.items[0].input) if result.items else None
+    merged: dict[str, list[Path]] = {}
+    for item in result.items:
+        if item.ok is True and item.output is not None:
+            if (key := _source_key(ledger, item.input)) is not None:
+                merged.setdefault(item.output, []).append(key)
+    mixed_up = {source for sources in merged.values() for source in _mixed_up(ledger, sources)}
     for item in result.items:
         output = item.output
         if item.ok is not True or output is None:
@@ -293,9 +456,12 @@ def amend(result: OperationResult) -> OperationResult:
             carriage_warnings(
                 result.verb,
                 item.input,
-                ledger.facts[key],
+                ledger.facts.get(key, _UNREAD),
                 in_place=output == item.input,
                 first=key == first_key,
+                pages=ledger.pages.get(key),
+                kept_bookmarks=len(ledger.bookmarks.get(key, ())),
+                mixed_up=key in mixed_up,
             )
         )
     if any(item.ok is True and item.output is not None for item in result.items):
@@ -306,7 +472,7 @@ def amend(result: OperationResult) -> OperationResult:
             if key is None or key in seen:
                 continue
             seen.add(key)
-            extra.extend(encryption_warning(result.verb, text, ledger.facts[key]))
+            extra.extend(source_warnings(result.verb, text, ledger.facts.get(key, _UNREAD)))
     if not extra:
         return result
     return dataclasses.replace(result, warnings=(*result.warnings, *extra))
@@ -318,13 +484,13 @@ def amend(result: OperationResult) -> OperationResult:
 
 
 def record_sources(verb: str, sources: Iterable[str]) -> None:
-    """Feed a declared secondary source's encryption fact to W-ENC (opt-in path).
+    """Remember a declared secondary source (``stamp --from``) for :func:`amend`.
 
     With ``--allow-decrypted-output`` the refusal gate does not run, so nothing
-    would read ``stamp --from``'s fact and the README's "the warning still says
-    so" would be false for it. This reuses :func:`record` (the one read, first
-    read wins, credential-free) for exactly the operands the gate would have
-    checked, and remembers their spelling for :func:`amend`. No read of its own.
+    else would read its facts and the README's "the warning still says so" would
+    be false for it. Without the option the gate has read them already (PDF-196
+    needs them then too). This reuses :func:`record` (the one read, first read
+    wins, credential-free), so there is no second read.
     """
     ledger = _LEDGER.get()
     if ledger is None or not requires_decrypted_output_opt_in(verb):

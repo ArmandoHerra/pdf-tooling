@@ -147,8 +147,14 @@ def _apply_bookmarks(
             writer.add_outline_entry(_clean_title(merge_input.path.stem), dest_page)
         return
     if mode == "preserve":
-        for document, dest_map in zip(documents, dest_maps, strict=True):
+        # Function-local, as PDF-108's are: `--help` must not load the carriage module.
+        from pdf_tooling.ops.carriage import record_kept_bookmarks
+
+        for merge_input, document, dest_map in zip(inputs, documents, dest_maps, strict=True):
             writer.import_outline(document, page_map=dest_map)
+            titles = enumerate(document.top_level_outline())
+            kept = [place for place, (_title, page) in titles if page in dest_map]
+            record_kept_bookmarks(merge_input.path, kept)
         return
     raise AssertionError(f"unknown --bookmarks mode {mode!r}")  # pragma: no cover - CLI validates
 
@@ -173,6 +179,8 @@ def merge_documents(
     resolvability tier is predicted for free -- no separate dry-run branch
     is needed here at all.
     """
+    from pdf_tooling.ops.carriage import record_pages  # function-local, as above
+
     engine = require_structure()
     resolver = PasswordResolver(password)
 
@@ -193,6 +201,7 @@ def merge_documents(
                         f"{merge_input.raw}: selection matched no pages",
                         path=str(merge_input.path),
                     )
+                record_pages(merge_input.path, page_range.indices)
                 opened.append(document)
                 indices_per_input.append(page_range.indices)
 

@@ -566,7 +566,7 @@ def test_ac5_x89_residual_is_pinned(
     real = drive(cell, verb, "ncenc.pdf", *extra, dry=False)
     assert (dry.rc, real.rc) == (0, 0)
     assert real.warnings[0] == BLANK((1,))
-    assert len(real.warnings) == 2
+    assert len(real.warnings) == 3  # W-ENC, and PDF-196's line on what is not carried
     assert dry.warnings == real.warnings[1:]
     assert dry.lines == real.lines[1:]
     # In-process: the password file's read thunk is never called by the preview.

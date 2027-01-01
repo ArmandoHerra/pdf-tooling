@@ -285,7 +285,7 @@ The tokens spelled identically on both surfaces need no translation; the ones th
 
 ### What a write does not carry
 
-A verb that rebuilds or rewrites a document does not carry everything its input held. It warns about some of what it drops, such as the encryption, but not about everything: see **Dropped without a warning** below.
+A verb that rebuilds or rewrites a document does not carry everything its input held. A page command names what its output lacks in a warning: see **Dropped with a warning** below. `compress` does not always do so: see **Dropped without a warning**.
 
 Written unencrypted from an encrypted input: `rotate`, `extract`, `delete`, `reorder`, `merge`, `split`, `watermark`, `stamp`, `ocr`, `compress`, `repair`, `linearize`, `meta set`.
 
@@ -299,17 +299,18 @@ The exception is `compress` with `--images downsample` or `--images recompress`:
 
 The trailer /ID is half carried. Each verb named in the previous list keeps the first element of the input's /ID, and `merge` keeps its first input's. All of them except `meta set` write a new second element, so an output can be matched to its input but not mistaken for it.
 
-**Dropped without a warning.** These commands exit `0` and do not say what the output lacks:
+**Dropped with a warning.** `rotate`, `extract`, `delete`, `reorder`, `split`, `merge`, `watermark`, `stamp` and `ocr` drop files attached to the document, tags (which screen readers use), the document language, page labels, layer settings, the document's own scripts, the opening page, view settings, output intents (which PDF/A needs) and other document-level entries. They also drop bookmarks; `merge` writes its own, see `--bookmarks`. The fields of a form stay on their pages, but programs may no longer treat them as a form. Links to a name in the same file lead to the top of the right page, not to the place on it; the run does not say so. They lead nowhere if the file has a `/Dests` dictionary, an older way to store names, if the name is written in a way that the output does not keep, as can happen with accented letters, or if they are not plain links, for example those of a form button. If inputs of `merge` use the same link name, as files made with LaTeX often do, links in a file can lead to a page of another file. The run names each input whose links can do that, unless an input needs a password, could not be read fully, or has too many links to check. If `merge` gets a file in parts, as in `a.pdf:1-3 b.pdf a.pdf:4-9`, links between the parts lead nowhere; the run does not say so. Names that only links from outside the file use, as in `report.pdf#chapter2`, are dropped too; the run does not name them.
 
-- `rotate`, `extract`, `delete`, `reorder`, `split`, `merge`, `watermark`, `stamp` and `ocr` drop files attached to the document, tags (which screen readers use), the document language, page labels, layer settings, the document's own scripts, the opening page, view settings and output intents (which PDF/A needs). They also drop bookmarks; `merge` writes its own, see `--bookmarks`. The fields of a form stay on their pages, but programs may no longer treat them as a form. Links that use a name from a `/Dests` dictionary, an older way to store names, lead nowhere.
-- `compress` with `--images downsample` or `--images recompress` drops the title, the author and the rest of /Info, the XMP packet, attached files, tags, the document language, page labels, layer settings, the document's own scripts, the opening page, view settings and output intents. Bookmarks and forms stay.
+The run names what it drops, in a single line for each input, for example `report.pdf: rotate does not carry the input's 2 attached files, bookmarks and tags to its output`. An opening page or view settings are named only next to something else. If an input needs a password to read, the line says that it was not checked. Of the file given to `stamp --from`, only layer settings are named: a hidden layer in it can become visible. Otherwise only the drawing of its page is wanted. `1.6.0` and earlier versions drop the same and do not say so.
+
+**Dropped without a warning.** `compress` with `--images downsample` or `--images recompress` drops the title, the author and the rest of /Info, the XMP packet, attached files, tags, the document language, page labels, layer settings, the document's own scripts, the opening page, view settings and output intents. Bookmarks and forms stay.
 
 Without layer settings, a layer that was switched off becomes visible. If you need any of this, keep the original. `compress` without those modes, `repair`, `linearize`, `encrypt`, `decrypt`, and `meta set` without `--clear-all` keep all of it.
 
 `meta set --clear-all` empties the document-level /Info dictionary and removes the document-level XMP packet from the file: the output keeps no copy of either, referenced or not, and is written as a single revision. It leaves page-level XMP, /PieceInfo, annotation authors, embedded-file metadata and the trailer /ID in place, and `meta get` reports those. It cannot be combined with a field flag or `--clear-producer`: run it first, then set fields in a second run. Before 1.1.1, `--clear-all` unlinked the packet but left a copy of it in the file as an unreferenced object, which `meta get` and most tools do not show; a file cleared by an earlier version still holds that copy.
 
 
-`encrypt` and `decrypt` change encryption by design. With `--allow-decrypted-output`, an owner-only input needs no password for any of this; a password that is supplied must open it. The encryption that is dropped, and in `merge` the metadata of the other inputs, is reported as a `warnings` entry and as a `warning:` line on stderr, and `--dry-run` predicts the same lines. Without `--allow-decrypted-output`, `--in-place` on an encrypted input leaves it untouched; with it, the ciphertext is replaced, and the `.bak` keeps it unless `--no-backup` is given.
+`encrypt` and `decrypt` change encryption by design. With `--allow-decrypted-output`, an owner-only input needs no password for any of this; a password that is supplied must open it. The encryption that is dropped, what the page commands drop, and in `merge` the metadata of the other inputs, is reported as a `warnings` entry and as a `warning:` line on stderr, and `--dry-run` predicts the same lines. Without `--allow-decrypted-output`, `--in-place` on an encrypted input leaves it untouched; with it, the ciphertext is replaced, and the `.bak` keeps it unless `--no-backup` is given.
 
 ### `--password-file` is global: honoured or refused, never silently ignored
 
@@ -597,7 +598,7 @@ Security reports go through the private channel described in [`SECURITY.md`](htt
 - **`watermark --text` and `create`:** they draw only characters the built-in font's WinAnsi encoding covers; any other character draws `?` and is named in a warning. `create` keeps a newline, carriage return, tab and form feed as layout, and does not check its `Symbol` and `ZapfDingbats` fonts.
 - **Page selection:** images and drawings of pages you removed can stay in the output, where viewers do not show them, if the pages share their list of images. The upgrade notes say how to remove them, and the open advisory is in [the list of security advisories](https://github.com/ArmandoHerra/pdf-tooling/security/advisories).
 - **`rasterize` and `ocr`:** they do not see what is typed into form fields.
-- **Page operations:** they carry the input's metadata unless told otherwise, but drop attached files, tags, bookmarks and more without a warning; see **What a write does not carry** under **Output contract**.
+- **Page operations:** they carry the input's metadata unless told otherwise, but drop attached files, tags, bookmarks and more, and name them in a warning; see **What a write does not carry** under **Output contract**.
 
 ## License
 
