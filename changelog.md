@@ -20,6 +20,15 @@ grep at `HEAD` — a grep at `HEAD` is exactly what hides a lost prepend.
 
 <!-- CHANGELOG-ANCHOR: insert new entries directly below this line, newest first -->
 
+## [PDF-196] Warn about attachments, bookmarks and forms that a page command drops — 2026-12-31
+
+- `rotate`, `extract`, `delete`, `reorder`, `split`, `merge`, `watermark`, `stamp` and `ocr` build a new document around the pages. They dropped attached files, bookmarks, the form, tags and more, exited 0 and said nothing, in every release so far (`B-694`, ledger `afa7fb57c3`). Now the run names what the output lacks in one line for each input, in `warnings` and on stderr, and `--dry-run` says the same. **The output files do not change.**
+- An example: `report.pdf: rotate does not carry the input's 2 attached files, bookmarks and tags to its output`. The line has fixed words and the number of files or bookmarks, and never a name or a title from the file. Empty entries and default values are not named, and an opening page or view settings only next to something else.
+- Layer settings are named with their effect: without them, a hidden layer can become visible. Of the file given to `stamp --from`, only these are named.
+- Links to a name in the same file are named if they lead nowhere in the output: with a `/Dests` dictionary, if the name is written in a way that the output does not keep, as can happen with accented letters, or if they are not plain links, for example those of a form button. `merge` also names an input whose links can lead to a page of another input, because both use the same link name. Only links on pages that are written count. Other links to a name lead to the top of the right page, not to the place on it; the run does not say so.
+- `merge` names each input, the first as well, and only the bookmarks that `--bookmarks` does not keep. An input that needs a password to read, or that is damaged so that it cannot be checked, is reported as not checked. That line replaces the shorter one that `merge` gave for its later inputs. Its words are new: a script that looks for `carries no document /Info or XMP metadata packet` has to look for `was not checked`.
+- A script that expects an empty `warnings` array from these commands has to allow the new entry. No exit code, JSON key, flag or `schema_version` changes. README and `--help` say what is dropped.
+
 ## [PDF-189] Split engines-present so it finishes inside its 30-minute limit — 2026-12-31
 
 - The CI job that runs the whole suite with engines installed could be cancelled at its 30-minute limit with every test passing (`B-618`, ledger `8699f7efef`). The suite now runs in three shards, `engines-suite (1)` to `engines-suite (3)`, and the required check `engines-present` judges them together. The limit is unchanged.

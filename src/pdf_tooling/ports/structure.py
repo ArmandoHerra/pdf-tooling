@@ -30,9 +30,10 @@ one-operation-one-adapter mapping the licence question depends on.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Final, Protocol, cast
+from typing import IO, TYPE_CHECKING, Final, NamedTuple, Protocol, cast
 
 from pdf_tooling.models import DocumentInfo, EngineReport
 from pdf_tooling.ports import KIND_PYTHON_PACKAGE, Adapter, build_report, require
@@ -48,6 +49,7 @@ __all__ = [
     "PERMISSION_TOKENS",
     "PERMISSION_TOKEN_MAP",
     "CompositeOutcome",
+    "DocumentPart",
     "CarriageFacts",
     "CompressOutcome",
     "EncryptionFacts",
@@ -57,6 +59,7 @@ __all__ = [
     "LinearizationProbe",
     "MetadataFacts",
     "MetadataWriteOutcome",
+    "NameUse",
     "OpenStructureDocument",
     "RepairOutcome",
     "StructuralFacts",
@@ -530,6 +533,37 @@ def algorithm_name(version: int, method: str, bits: int) -> str | None:
     return ENCRYPTION_ALGORITHMS.get((version, method, bits))
 
 
+class DocumentPart(StrEnum):
+    """PDF-196 -- what a document has besides its pages, /Info, XMP and encryption.
+
+    The value is the wording of the carriage warning, and the order is its order.
+    A value is fixed text: a warning never repeats a name or a title from the file.
+    """
+
+    FILES = "attached files"
+    BOOKMARKS = "bookmarks"
+    FORM = "form (its fields stay on the pages)"
+    TAGS = "tags"
+    LANGUAGE = "document language"
+    LABELS = "page labels"
+    SCRIPTS = "document scripts"
+    INTENTS = "output intents"
+    LAYERS = "layer settings (a hidden layer can become visible)"
+    LINKS = "link names (links that use them lead nowhere)"
+    OTHER = "other document-level entries"
+    # The last two are named only next to something else.
+    OPENING = "opening page"
+    VIEW = "view settings"
+
+
+class NameUse(NamedTuple):
+    """The 1-based pages with a link by one name."""
+
+    pages: frozenset[int]
+    kept_pages: frozenset[int]
+    """Those with a link for which a page command keeps the name."""
+
+
 @dataclass(frozen=True, slots=True)
 class CarriageFacts:
     """PDF-108 -- what a source holds that a write may fail to carry, read
@@ -547,6 +581,20 @@ class CarriageFacts:
     info_keys: frozenset[str] | None
     producer: str | None
     has_xmp: bool | None
+    parts: frozenset[DocumentPart] | None = frozenset()
+    """What the document holds. An empty entry or a default value is not in it. ``None`` if
+    it could not be read; the fields above are right all the same."""
+    file_count: int | None = None
+    """The attached files, or ``None`` if they cannot be counted safely."""
+    bookmark_count: int | None = None
+    """All bookmarks, nested ones included, or ``None`` as above."""
+    link_pages: frozenset[int] | None = None
+    """1-based pages with a link by name that a page command breaks, for
+    :attr:`DocumentPart.LINKS`. ``None`` if not all links could be read."""
+    link_names: Mapping[bytes, NameUse] = field(default_factory=dict)
+    """The names that links use, each as a digest: no text of the document is kept."""
+    page_count: int = 0
+    """The number of pages, if there are ``link_names``."""
 
 
 @dataclass(frozen=True, slots=True)

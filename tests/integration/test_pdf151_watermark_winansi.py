@@ -58,6 +58,12 @@ W: Final[str] = (
 )
 #: The pre-existing run-level warnings (E3): carriage of an encrypted input, and a blank page.
 W_ENC: Final[str] = "enc.pdf: input is encrypted; watermark writes its output unencrypted"
+#: PDF-196: what the rebuild drops cannot be looked up without the password.
+W_LOCKED: Final[str] = (
+    "enc.pdf: watermark does not carry an input's attached files, bookmarks, form, tags and other "
+    "document-level content to its output; this input needs a password to read, so whether it has "
+    "any was not checked"
+)
 BLANK: Final[str] = (
     "blank page(s) with no content stream: [1] -- overlay and underlay are equivalent there"
 )
@@ -551,9 +557,9 @@ def test_ac6_exit_table_pairs(tmp_path: Path, fixtures_dir: Path) -> None:
                 )
             expected_order = {
                 (19, "real"): [BLANK, W],
-                (16, "dry"): [W, W_ENC],
-                (17, "dry"): [W, W_ENC],
-                (17, "real"): [W, W_ENC],
+                (16, "dry"): [W, W_ENC, W_LOCKED],
+                (17, "dry"): [W, W_ENC, W_LOCKED],
+                (17, "real"): [W, W_ENC, W_LOCKED],
             }.get((row, mode))
             if expected_order is not None and wide_doc["warnings"] != expected_order:
                 problems.append(f"{label}: order {wide_doc['warnings']} != {expected_order}")

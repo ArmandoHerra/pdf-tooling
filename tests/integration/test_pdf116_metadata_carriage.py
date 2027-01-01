@@ -74,8 +74,8 @@ OWNER_PASSWORD: Final[str] = "owner-secret"
 FLAG: Final[str] = "--allow-decrypted-output"
 
 W_ENC_MARK: Final[str] = "input is encrypted"
-W_META_MARK: Final[str] = "does not carry"
-W_UNCHECKED_MARK: Final[str] = "not checked"
+#: What a warning on /Info or XMP says. PDF-196 added lines that name neither.
+W_META_MARKS: Final[tuple[str, ...]] = ("/Info", "XMP")
 
 
 def w_enc(label: str, verb: str) -> str:
@@ -88,8 +88,9 @@ def w_meta(label: str, verb: str, parts: str) -> str:
 
 def w_unchecked(label: str, verb: str) -> str:
     return (
-        f"{label}: {verb} carries no document /Info or XMP metadata packet to its output; "
-        "the input needs a password to read, so whether it has either was not checked"
+        f"{label}: {verb} does not carry an input's document /Info, XMP metadata packet, attached "
+        "files, form, tags, document language and other document-level content to its output; "
+        "this input needs a password to read, so whether it has any was not checked"
     )
 
 
@@ -443,7 +444,7 @@ def test_ac5_no_metadata_warning_where_carriage_succeeds(vi: int, matrix: Matrix
         cell = matrix.cell(verb, shape)
         for tier, run in (("dry", cell.dry), ("real", cell.real)):
             assert run.rc == 0, (verb, shape, tier, run.stderr[-300:])
-            assert all(W_META_MARK not in w and W_UNCHECKED_MARK not in w for w in run.warnings), (
+            assert not any(mark in w for mark in W_META_MARKS for w in run.warnings), (
                 verb,
                 shape,
                 tier,

@@ -149,10 +149,15 @@ def w_meta(label: str, verb: str, parts: str) -> str:
     return f"{label}: {verb} does not carry the input's {parts} to its output"
 
 
-def w_unchecked(label: str, verb: str) -> str:
+def w_unchecked(label: str, verb: str, *, later: bool = False) -> str:
+    """PDF-196: the line names what the verb drops; *later* is an input of ``merge``."""
+    # `merge` keeps bookmarks with `--bookmarks preserve`, so the line leaves them out.
+    names = "form, tags, document language" if verb == "merge" else "bookmarks, form, tags"
+    metadata = "document /Info, XMP metadata packet, " if later else ""
     return (
-        f"{label}: {verb} carries no document /Info or XMP metadata packet to its output; "
-        "the input needs a password to read, so whether it has either was not checked"
+        f"{label}: {verb} does not carry an input's {metadata}attached files, {names} and other "
+        "document-level content to its output; this input needs a password to read, so whether "
+        "it has any was not checked"
     )
 
 
@@ -162,8 +167,10 @@ def expected_for(verb: str, name: str, label: str, *, in_place: bool = False) ->
     if verb in DROPPERS and name in ENCRYPTED:
         out.append(w_enc(label, verb, in_place=in_place))
     # PDF-116: the page-rebuild verbs carry the source's /Info and XMP (an
-    # authenticated write carries too), so a single source never earns a W-META
-    # or W-META-UNCHECKED; only `merge`'s later inputs do (test_pdf116_*).
+    # authenticated write carries too), so a single source never earns a W-META;
+    # only `merge`'s later inputs do (test_pdf116_*).
+    if verb in REBUILD and name in USER_PROTECTED:  # PDF-196
+        out.append(w_unchecked(label, verb))
     return out
 
 
@@ -418,9 +425,10 @@ def test_ac3_a_password_protected_input_is_reported_unchecked_not_absent(
         cell = check_cell(verb, name, matrix)
         label = matrix.inputs.label(name)
         for run in (cell.dry, cell.real):
-            # PDF-116: inverted -- an authenticated rebuild carries, so it is not "unchecked".
-            assert w_unchecked(label, verb) not in run.warnings
-            assert all("not checked" not in w for w in run.warnings)
+            # PDF-116 took this line away, since an authenticated rebuild carries /Info and
+            # XMP. PDF-196 gives it back for the other parts, which a rebuild drops.
+            assert run.warnings.count(w_unchecked(label, verb)) == 1
+            assert not any("/Info" in warning for warning in run.warnings)
 
 
 @pytest.mark.parametrize("vi", range(len(REWRITE)), ids=_ids(REWRITE))
@@ -547,8 +555,8 @@ def test_ac6_in_place_reports_the_encrypted_pre_image(vi: int, inputs: Inputs) -
     args = argv_for(verb, "U-both", inputs, target, in_place=True)
     dry, real = (parse(p) for p in dry_and_real(verb, args))
     label = str(target)
-    # PDF-116: the authenticated rebuild carries /Info and XMP, so only W-ENC remains.
-    expected = [w_enc(label, verb, in_place=True)]
+    # PDF-116: the authenticated rebuild carries /Info and XMP. PDF-196: not the rest.
+    expected = expected_for(verb, "U-both", label, in_place=True)
     assert dry.rc == 0 and real.rc == 0, (dry.stderr[-300:], real.stderr[-300:])
     assert dry.warnings == expected
     assert real.warnings == expected
@@ -597,11 +605,11 @@ def test_ac7_merge_names_the_encrypted_operand_exactly_as_published(
         assert run.rc == 0, run.stderr[-400:]
         assert run.warnings.count(w_enc(encrypted, "merge")) == 1
         # PDF-116: the FIRST operand is the donor (authenticated, so carried);
-        # a later encrypted operand is not carried and is reported unchecked.
-        later = 0 if first.startswith("U-both") else 1
-        assert run.warnings.count(w_unchecked(encrypted, "merge")) == later
+        # a later encrypted operand's /Info and XMP are not. PDF-196: one line for both.
+        later = not first.startswith("U-both")
+        assert run.warnings.count(w_unchecked(encrypted, "merge", later=later)) == 1
         assert all(plain not in w for w in run.warnings)
-        assert len(run.warnings) == 1 + later
+        assert len(run.warnings) == 2
     assert dry.warnings == real.warnings
 
 
@@ -642,7 +650,7 @@ def test_ac8_split_warns_once_per_source_however_many_parts(inputs: Inputs) -> N
     for run in (dry, real):
         assert run.rc == 0
         assert len(run.env["items"]) > 1
-        assert run.warnings == [w_enc(label, "split")]  # PDF-116: carried into every part
+        assert run.warnings == expected_for("split", "U-both", label)
     assert dry.warnings == real.warnings
 
 
@@ -1171,7 +1179,7 @@ def test_a_relative_operand_is_named_exactly_as_the_item_publishes_it(inputs: In
     )
     run = parse(proc)
     assert run.rc == 0, run.stderr[-400:]
-    assert run.warnings == [w_enc("U-both.pdf", "rotate")]  # PDF-116: carried
+    assert run.warnings == expected_for("rotate", "U-both", "U-both.pdf")
 
 
 def test_an_item_published_under_another_spelling_still_finds_its_source(inputs: Inputs) -> None:

@@ -585,10 +585,11 @@ AC3_CELLS: Final[dict[str, tuple[list[str], bool, tuple[int, int]]]] = {
     ),
 }
 #: Masked dry stdout sha256 of the six (0, 1) cells, measured at base (``OR-104`` freeze).
+#: The first three measured again for PDF-196, which adds one line to ``warnings``.
 AC3_DRY_FREEZE: Final[dict[str, str]] = {
-    "watermark": "db47cd67336e88dbc7da86bba3a8f4127c06ddcbc280c5429f6fd8b2e186b8b3",
-    "stamp": "f8bfd11b42cf4d8ef672ef2f40cee7bb2c4d91f636a7048588437764a8a52cf6",
-    "stamp-as-source": "09ef69a83c6fba6544482bc3c85d355881d5f533975f40fd3d0777d1162e0e1c",
+    "watermark": "2a0ef6d439e6e3fe0a60fbd78f304f00d3f333cc9c6f66debd5acf9f85ad6f26",
+    "stamp": "1590f48b0dd2c875801dc839f96e6242604dfc977ea542f0306aa4ae94d9099a",
+    "stamp-as-source": "efcffcdc0aeb75ef515f81ede8af06b218dae5bec6b7b3c74b74270644501764",
     "meta-set": "7192c439fdacfdb103169a72b33e4f2fa2348fe213b67e8d5fa1c6f46bb4f627",
     "compress-downsample": "d5e263df4df10caf940966d9092415058f28928a5d662a3e79b4c1d28e4c3e30",
     "compress-recompress": "d5e263df4df10caf940966d9092415058f28928a5d662a3e79b4c1d28e4c3e30",

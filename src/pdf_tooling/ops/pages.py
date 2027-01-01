@@ -553,9 +553,12 @@ def _run_with_resolver(
     selection_refusal: PdfToolingError | None = None
 
     def _plan_one(item: _Target) -> _PagePlan:
+        # Function-local, as PDF-108's are: `--help` must not load the carriage module.
+        from pdf_tooling.ops.carriage import record_pages
+
         secret = resolver.for_source(item.source)
         with engine.open_document(item.source, password=secret) as document:
-            return _plan_pages(
+            page_plan = _plan_pages(
                 document,
                 item.source,
                 verb=verb,
@@ -565,6 +568,8 @@ def _run_with_resolver(
                 absolute=absolute,
                 password=secret,
             )
+        record_pages(item.source, page_plan.page_numbers)
+        return page_plan
 
     try:
         for item in planned:

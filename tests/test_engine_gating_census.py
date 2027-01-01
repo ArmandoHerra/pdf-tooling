@@ -525,6 +525,33 @@ ENGINE_GATING_LEDGER: Final[tuple[_GatingRatification, ...]] = (
         ),
     ),
     _PDF_193_RATIFICATION,
+    _GatingRatification(
+        date="2026-12-31",
+        spec="PDF-196",
+        direction="up",
+        ruling="X-1645",
+        ceilings=MappingProxyType(
+            {
+                **_PDF_193_RATIFICATION.ceilings,
+                "tests/integration/test_pdf196_say_what_a_page_command_drops.py": 4,
+            }
+        ),
+        reason=(
+            "X-1645: four tests of PDF-196 have one case for each page command, `ocr` among "
+            "them. "
+            "The key tests/integration/test_pdf196_say_what_a_page_command_drops.py enters "
+            "at 4 and no other key moves. "
+            "MEASURED with and without `tesseract` on PATH (a stand-in; the host has no "
+            "real one): all four pass both times, with no skip. Three run `ocr "
+            "--skip-text-pages` on a file with words on every page, so no engine is asked "
+            "for. The fourth is refused before that, since its input is encrypted; it then "
+            "asserts exit 3 on a page without words, with an empty PATH, which hides an "
+            "engine that is there. "
+            "A `@pytest.mark.requires(...)` would be a FALSE declaration and would DELETE "
+            "the cases in the CI job without engines. "
+            "+4 AND NO MORE."
+        ),
+    ),
 )
 
 #: The LIVE ceiling: the newest record's mapping, and nothing else.

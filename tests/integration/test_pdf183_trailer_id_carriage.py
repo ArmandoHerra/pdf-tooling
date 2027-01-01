@@ -728,6 +728,14 @@ def test_ac11_encrypted_input_writes_unencrypted_output(
     argv = cell.argv(leaf)
     operand = argv[1]
     expected = [f"{operand}: input is encrypted; {leaf} writes its output unencrypted"]
+    # PDF-196: what else is dropped cannot be looked up without the user password.
+    if variant.endswith("-user"):
+        parts = "form, tags, document language" if leaf == "merge" else "bookmarks, form, tags"
+        expected.append(
+            f"{operand}: {leaf} does not carry an input's attached files, {parts} and other "
+            "document-level content to its output; this input needs a password to read, so "
+            "whether it has any was not checked"
+        )
     if leaf == "merge":
         second = argv[2]
         expected.append(

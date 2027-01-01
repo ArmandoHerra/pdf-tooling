@@ -33,7 +33,9 @@ each output filename with {{stem}}, {{page}}, {{page:03}}, {{index}},
 '{{stem}}-{{page:03}}.{{ext}}' for --each-page, '{{stem}}-{{index:03}}.{{ext}}'
 for the other three modes.
 
-Every part carries the input's /Info and XMP metadata unchanged.
+Every part carries the input's /Info and XMP metadata unchanged. Attached files,
+bookmarks, tags, the form and other document-level content are dropped, and the
+run names them in one warning.
 
 --every N          consecutive N-page chunks; the final chunk may be shorter.
 --ranges SPEC       repeatable; the comma separates parts, not a union --

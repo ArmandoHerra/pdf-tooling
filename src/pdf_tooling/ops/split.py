@@ -200,6 +200,11 @@ def split_document(
                     path=str(source),
                 )
 
+            # Function-local, as PDF-108's are: `--help` must not load the carriage module.
+            from pdf_tooling.ops.carriage import record_pages
+
+            record_pages(source, (number for part in nonzero for number in part.page_numbers))
+
             stem = source.stem
             ext = source.suffix.lstrip(".") or "pdf"
             rendered: list[tuple[_Part, Path]] = []
